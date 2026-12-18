@@ -123,5 +123,3 @@ Normal use works offline without an API key. Compositor queries use read-only JS
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-Built at Hacktoberfest Hack Day Amaravati x FOSS SRM AP.
