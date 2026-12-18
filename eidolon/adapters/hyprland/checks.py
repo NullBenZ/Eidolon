@@ -1,196 +1,401 @@
-import os
+import glob
+import re
+import shlex
 import shutil
+from collections import defaultdict
 from pathlib import Path
-from typing import List, Optional
+
 from eidolon.models import Finding, Label, Severity
-from .models import HyprlandConfig, MonitorInfo
 
-def check_duplicate_binds(config: HyprlandConfig) -> List[Finding]:
-    """Check B: Duplicate keybinding across the whole file."""
-    findings = []
-    
-    # Store a list of every bind with its line number, then group by combo
-    bind_map = {}
-    for bind in config.binds:
-        key_sig = f"{bind.mods.strip().lower()}:{bind.key.strip().lower()}"
-        if key_sig not in bind_map:
-            bind_map[key_sig] = []
-        bind_map[key_sig].append(bind)
-        
-    for key_sig, binds in bind_map.items():
-        if len(binds) > 1:
-            line_nums = ", ".join(str(b.line_number) for b in binds)
-            # Add a finding for EACH duplicate line so it shows up on all of them
-            for b in binds:
-                findings.append(Finding(
-                    rule_id="HYP-001",
-                    title="Duplicate Keybinding",
-                    label=Label.VERIFIED,
-                    severity=Severity.WARNING,
-                    evidence=f"Binding '{binds[0].mods} {binds[0].key}' is defined on lines: {line_nums}.",
-                    recommendation="Remove or change the duplicate keybindings.",
-                    source="Hyprland Adapter",
-                    line_number=b.line_number
-                ))
-            
-    return findings
+from .geometry import AUTO, SPECIAL, mode, scale_value, screen
+from .models import Directive, HyprlandConfig, MonitorInfo
+from .parser import fields
+from .values import BOOL, number, validate
 
 
-def check_monitor_modes(config: HyprlandConfig, monitors_info: Optional[List[MonitorInfo]]) -> List[Finding]:
-    """Check C: Monitor mode not offered by hyprctl monitors output."""
-    findings = []
-    
-    if monitors_info is None or len(monitors_info) == 0:
-        # We need this to attach to ALL monitors in the config since we can't verify them
-        reason = "hyprctl monitors command failed or is unavailable." if monitors_info is None else "hyprctl returned no monitors."
-        for monitor in config.monitors:
-            findings.append(Finding(
-                rule_id="HYP-002",
-                title="Monitor Mode Validation Unavailable",
-                label=Label.UNKNOWN,
-                severity=Severity.INFO,
-                evidence=reason,
-                recommendation="Ensure hyprctl is installed and Hyprland is running.",
-                source="Hyprland Adapter",
-                line_number=monitor.line_number
-            ))
-        return findings
-
-    special_keywords = {"preferred", "highres", "highrr", "auto", "disable"}
-    
-    for monitor in config.monitors:
-        res_str = monitor.resolution.lower()
-        if not res_str or res_str in special_keywords:
-            continue
-            
-        if "@" in res_str:
-            res_part, rr_part = res_str.split("@", 1)
-            try:
-                config_rr = float(rr_part)
-            except ValueError:
-                continue
-        else:
-            res_part = res_str
-            config_rr = None
-            
-        target_info = next((m for m in monitors_info if m.name == monitor.name), None)
-        if not target_info and monitor.name != "":
-            findings.append(Finding(
-                rule_id="HYP-003",
-                title="Unknown Monitor",
-                label=Label.UNKNOWN,
-                severity=Severity.WARNING,
-                evidence=f"Monitor '{monitor.name}' is not currently connected.",
-                recommendation="Check if the monitor name is correct.",
-                source="Hyprland Adapter",
-                line_number=monitor.line_number
-            ))
-            continue
-            
-        if target_info:
-            mode_found = False
-            for mode in target_info.available_modes:
-                if mode.resolution == res_part:
-                    if config_rr is None:
-                        mode_found = True
-                        break
-                    if abs(mode.refresh_rate - config_rr) <= 0.5:
-                        mode_found = True
-                        break
-                        
-            if not mode_found:
-                avail = ", ".join(f"{m.resolution}@{m.refresh_rate}Hz" for m in target_info.available_modes)
-                findings.append(Finding(
-                    rule_id="HYP-004",
-                    title="Unsupported Monitor Mode",
-                    label=Label.VERIFIED,
-                    severity=Severity.ERROR,
-                    evidence=f"Mode {res_str} not available. Available modes: {avail}",
-                    recommendation="Use an available mode or a keyword like 'preferred'.",
-                    source="Hyprland Adapter",
-                    line_number=monitor.line_number
-                ))
-                
-    return findings
+def finding(
+    item: Directive,
+    rule: str,
+    text: str,
+    fix="",
+    severity=Severity.ERROR,
+    label=Label.VERIFIED,
+):
+    return Finding(
+        rule_id=rule,
+        title=item.setting or "Unknown syntax",
+        label=label,
+        severity=severity,
+        evidence=text,
+        recommendation=fix,
+        source=item.file,
+        line_number=item.line_number,
+    )
 
 
-def check_exec_commands(config: HyprlandConfig) -> List[Finding]:
-    """Check D: exec / exec-once command not found on PATH."""
-    findings = []
-    
-    # Also check binds whose dispatcher is exec or execr
-    commands_to_check = []
-    for ex in config.execs:
-        commands_to_check.append((ex.command, ex.line_number))
+def unknown(item, text="No validation rule for this setting"):
+    return finding(item, "HYP-000", text, severity=Severity.INFO, label=Label.UNKNOWN)
+
+
+def fact(item, text):
+    return finding(item, "HYP-OK", text, severity=Severity.INFO)
+
+
+def check_duplicate_binds(config):
+    groups = defaultdict(list)
     for b in config.binds:
-        if b.dispatcher in ("exec", "execr"):
-            commands_to_check.append((b.arg, b.line_number))
-            
-    for cmd, line_num in commands_to_check:
-        cmd_parts = cmd.split()
-        if not cmd_parts:
+        if b.overridden:
             continue
-            
-        executable = cmd_parts[0]
-        # Ignore shell variables or subshells (can't evaluate statically easily)
-        if executable.startswith("$") or executable.startswith("~"):
-            findings.append(Finding(
-                rule_id="HYP-007",
-                title="Dynamic Command Cannot Be Verified",
-                label=Label.UNKNOWN,
+        groups[(b.signature, "r" in b.variant[4:])].append(b)
+    for (key, _), group in groups.items():
+        if len(group) > 1:
+            where = ", ".join(f"{b.file}:{b.line_number}" for b in group[:12])
+            if len(group) > 12:
+                where += f" and {len(group) - 12} more"
+            for b in group:
+                yield finding(
+                    b,
+                    "HYP-001",
+                    f"Repeated binding {key} at {where}",
+                    "Check whether multiple dispatchers are intentional.",
+                    Severity.WARNING,
+                )
+
+
+def check_monitor_modes(config, monitors_info):
+    rectangles = []
+    active = [m for m in config.monitors if not m.overridden]
+    if active and all(m.resolution in {"disable", "disabled"} for m in active):
+        yield finding(
+            active[-1],
+            "HYP-OFF",
+            "All configured displays disabled",
+            "Keep a recovery display enabled.",
+            Severity.WARNING,
+        )
+    elif monitors_info and all(
+        any(
+            m.name == o.name and m.resolution in {"disable", "disabled"} for m in active
+        )
+        for o in monitors_info
+    ):
+        yield finding(
+            active[-1],
+            "HYP-OFF",
+            "Every connected output has a disable rule",
+            "Keep a recovery display enabled.",
+            Severity.WARNING,
+            Label.LIKELY,
+        )
+    for m in active:
+        if m.unresolved:
+            continue
+        res = m.resolution
+        if res in {"disable", "disabled"}:
+            yield fact(m, "Display disabled by directive")
+            continue
+        dims = mode(res)
+        if not dims and res not in SPECIAL:
+            if res.startswith(("modeline ", "highrr@", "highres@")):
+                yield unknown(m, "Custom mode")
+            else:
+                yield finding(
+                    m,
+                    "HYP-MODE",
+                    "Invalid resolution or refresh rate",
+                    "Use WIDTHxHEIGHT@Hz or preferred.",
+                )
+            continue
+        if not scale_value(m.scale) and m.scale != "auto":
+            yield finding(
+                m,
+                "HYP-SCALE",
+                "Invalid monitor scale",
+                "Use a positive finite scale or auto.",
+            )
+            continue
+        rect = screen(m.name, res, m.position, m.scale)
+        if not screen("", "1x1", m.position, "1") and m.position not in AUTO:
+            yield finding(
+                m, "HYP-POS", "Invalid monitor position", "Use signed XxY or auto."
+            )
+            continue
+        if rect and m.name and not m.extras:
+            for other in rectangles:
+                if (
+                    rect.x < other.x + other.width
+                    and other.x < rect.x + rect.width
+                    and rect.y < other.y + other.height
+                    and other.y < rect.y + rect.height
+                ):
+                    yield finding(
+                        m,
+                        "HYP-OVERLAP",
+                        f"Logical bounds overlap {other.name}",
+                        "Check positions after scaling.",
+                        Severity.WARNING,
+                    )
+            rectangles.append(rect)
+        if m.extras:
+            yield unknown(m, "Additional monitor options not checked")
+        target = next((i for i in monitors_info or [] if i.name == m.name), None)
+        if not target and monitors_info and m.name and not m.name.startswith("desc:"):
+            yield finding(
+                m,
+                "HYP-003",
+                f"No connected output named {m.name}",
+                "Check the output name or connection.",
+                Severity.WARNING,
+                Label.UNKNOWN,
+            )
+        elif not dims or not target or not target.available_modes:
+            yield finding(
+                m,
+                "HYP-002",
+                "Cannot establish requested mode from available output data",
                 severity=Severity.INFO,
-                evidence=f"Command '{executable}' uses shell constructs.",
-                recommendation="Ensure it evaluates to a valid executable.",
-                source="Hyprland Adapter",
-                line_number=line_num
-            ))
+                label=Label.UNKNOWN,
+            )
+        elif any(
+            x.resolution == f"{dims[0]}x{dims[1]}"
+            and (dims[2] is None or abs(x.refresh_rate - dims[2]) <= 0.5)
+            for x in target.available_modes
+        ):
+            yield fact(m, "Resolution listed by hyprctl (refresh tolerance 0.5 Hz)")
+        else:
+            avail = ", ".join(
+                f"{x.resolution}@{x.refresh_rate}" for x in target.available_modes
+            )
+            yield finding(
+                m,
+                "HYP-004",
+                f"Mode {res} not listed. Available modes: {avail}",
+                "Use an available mode or preferred.",
+            )
+
+
+def executable(command: str) -> str | None:
+    command = command.strip()
+    if command.startswith("["):
+        _, end, command = command.partition("]")
+        if not end:
+            return None
+    try:
+        words = iter(shlex.split(command))
+        for word in words:
+            if re.match(r"^[A-Za-z_]\w*=", word):
+                continue
+            if word in {"env", "/usr/bin/env", "exec"}:
+                continue
+            if (
+                word.startswith("-")
+                or any(c in word for c in "$`;&|<>()*?")
+                or word
+                in {
+                    "if",
+                    "for",
+                    "while",
+                    "cd",
+                    "source",
+                    ".",
+                    "export",
+                    "command",
+                    "wait",
+                    "test",
+                    "[",
+                }
+            ):
+                return None
+            if "/" in word and not word.startswith(("/", "~/")):
+                return None
+            return str(Path(word).expanduser()) if word else None
+    except (ValueError, RuntimeError):
+        return None
+
+
+def check_exec_commands(config):
+    for item in [*config.execs, *config.binds]:
+        if item.overridden:
             continue
-            
-        if not shutil.which(executable):
-            findings.append(Finding(
-                rule_id="HYP-005",
-                title="Executable Not Found",
-                label=Label.VERIFIED,
-                severity=Severity.ERROR,
-                evidence=f"Command '{executable}' is not in PATH.",
-                recommendation="Install the required package or provide an absolute path.",
-                source="Hyprland Adapter",
-                line_number=line_num
-            ))
-            
-    return findings
+        if item.category == "Keybind" and item.dispatcher not in {"exec", "execr"}:
+            continue
+        command = item.command if item.category == "Startup" else item.arg
+        binary = executable(command)
+        if not command.strip():
+            yield finding(item, "HYP-CMD", "Missing command", "Supply an executable.")
+        elif not binary or item.unresolved:
+            yield unknown(item, "Dynamic or malformed command")
+        elif not shutil.which(binary):
+            yield finding(
+                item,
+                "HYP-005",
+                f"Executable '{binary}' not found in current PATH or not executable",
+                "Install it or correct the path.",
+            )
+        else:
+            yield fact(item, f"Executable found: {binary} (arguments unchecked)")
 
 
-def check_source_paths(config: HyprlandConfig, config_dir: Path) -> List[Finding]:
-    """Check E: source = path does not exist."""
-    findings = []
-    
+def check_source_paths(config, config_dir):
     for src in config.sources:
-        path_str = os.path.expanduser(src.path)
-        path = Path(path_str)
-        
-        if not path.is_absolute():
-            path = config_dir / path
-            
-        if not path.exists():
-            findings.append(Finding(
-                rule_id="HYP-006",
-                title="Source File Not Found",
-                label=Label.VERIFIED,
-                severity=Severity.ERROR,
-                evidence=f"Included file '{src.path}' does not exist.",
-                recommendation="Create the file or correct the path.",
-                source="Hyprland Adapter",
-                line_number=src.line_number
-            ))
-            
-    return findings
+        if src.unresolved:
+            continue
+        if src.setting == "require" and src.problem == "Module not found locally":
+            yield finding(
+                src,
+                "HYP-LUA",
+                src.problem,
+                "Check Lua package.path.",
+                Severity.WARNING,
+                Label.UNKNOWN,
+            )
+        elif src.problem or (
+            not config.root
+            and not any(
+                Path(p).is_file()
+                for p in glob.iglob(str(config_dir / Path(src.path).expanduser()))
+            )
+        ):
+            yield finding(
+                src,
+                "HYP-006",
+                f"{src.problem or 'Missing source'}: {src.path}",
+                "Check path relative to including file.",
+            )
+        else:
+            yield fact(src, "Source resolved")
 
 
-def run_checks(config: HyprlandConfig, config_dir: Path, monitors_info: Optional[List[MonitorInfo]] = None) -> List[Finding]:
-    findings = []
-    findings.extend(check_duplicate_binds(config))
-    findings.extend(check_monitor_modes(config, monitors_info))
-    findings.extend(check_exec_commands(config))
-    findings.extend(check_source_paths(config, config_dir))
-    return findings
+def check_settings(cfg):
+    curves = {"default", "linear"}
+    for s in cfg.settings:
+        if s.overridden and s.category != "Keybind":
+            yield finding(
+                s,
+                "HYP-OVERRIDE",
+                "Overridden by a later declaration",
+                severity=Severity.WARNING,
+            )
+        if s.unresolved:
+            yield finding(
+                s,
+                "HYP-VAR",
+                "Unresolved variable(s) " + ", ".join(s.unresolved),
+                "Define before use or check runtime expansion.",
+                Severity.WARNING,
+                Label.UNKNOWN,
+            )
+            continue
+        if (
+            s.category in {"Monitor", "Startup", "Source"}
+            or s.overridden
+            and s.category == "Keybind"
+        ):
+            continue
+        if s.problem:
+            yield finding(s, "HYP-SYNTAX", s.problem)
+            continue
+        k, v = s.setting, s.effective
+        issue = validate(k, v)
+        if s.category == "Keybind":
+            if s.dispatcher in {"exec", "execr"}:
+                continue
+            if s.dispatcher in {
+                "workspace",
+                "movetoworkspace",
+                "movetoworkspacesilent",
+                "focusworkspaceoncurrentmonitor",
+            }:
+                arg = s.arg.split(",")[0].strip()
+                if (
+                    not arg
+                    or arg == "0"
+                    or arg in {"name:", "special:"}
+                    or (
+                        arg.isalpha()
+                        and arg
+                        not in {"previous", "previous_per_monitor", "empty", "special"}
+                    )
+                ):
+                    issue = "Invalid workspace reference"
+            elif (
+                s.dispatcher
+                in {
+                    "movefocus",
+                    "movewindow",
+                    "resizeactive",
+                    "submap",
+                    "sendshortcut",
+                    "focuswindow",
+                }
+                and not s.arg
+            ):
+                issue = "Missing dispatcher argument"
+            elif s.dispatcher == "movefocus" and s.arg not in {
+                "l",
+                "r",
+                "u",
+                "d",
+                "left",
+                "right",
+                "up",
+                "down",
+            }:
+                issue = "Invalid focus direction"
+        elif k == "bezier":
+            args = fields(v)
+            if (
+                len(args) != 5
+                or not args[0]
+                or any(number(a) is None for a in args[1:])
+            ):
+                issue = "Expected curve name and four numeric coordinates"
+            else:
+                curves.add(args[0])
+                issue = ""
+        elif k == "animation":
+            args = fields(v)
+            if len(args) < 2 or args[1].lower() not in BOOL:
+                issue = "Invalid animation switch"
+            elif args[1].lower() in {"1", "true", "on", "yes"}:
+                if len(args) < 4 or not number(args[2]) or float(args[2]) < 0:
+                    issue = "Expected positive speed and a curve"
+                elif args[3] not in curves:
+                    yield finding(
+                        s,
+                        "HYP-CURVE",
+                        f"Curve {args[3]} not declared earlier",
+                        "Check curve name and source order.",
+                        Severity.WARNING,
+                        Label.LIKELY,
+                    )
+                    continue
+        elif k == "workspace" and fields(v)[0] in {"", "0", "name:"}:
+            issue = "Invalid workspace identifier"
+        elif s.category == "Variable":
+            yield fact(s, "Static assignment recorded")
+            continue
+        if issue is None:
+            yield (
+                unknown(s, "Unsupported syntax · " + s.raw_line.strip()[:100])
+                if s.category == "Unknown"
+                else unknown(s)
+            )
+        elif issue:
+            yield finding(s, "HYP-VALUE", issue, "Check the value and units.")
+        else:
+            yield fact(s, "Value matches supported syntax or range")
+
+
+def run_checks(
+    config: HyprlandConfig,
+    config_dir: Path,
+    monitors_info: list[MonitorInfo] | None = None,
+) -> list[Finding]:
+    return [
+        *check_duplicate_binds(config),
+        *check_monitor_modes(config, monitors_info),
+        *check_exec_commands(config),
+        *check_source_paths(config, config_dir),
+        *check_settings(config),
+    ]

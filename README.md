@@ -2,162 +2,126 @@
 
 **See the consequences before you commit the change.**
 
-Eidolon is a safety layer for editing Linux config files. You edit a temporary copy, and before anything touches the real file, Eidolon checks your changes against the real state of your machine and shows what will happen.
-
-Right now it has an adapter for **Hyprland**. The design lets anyone add more.
-
-## The problem
-
-One wrong line in a config can break your desktop, and you usually find out after you save. Tools like `hyprctl configerrors` only check a config that is already loaded. Eidolon checks the draft *before* it is applied, using facts from your actual machine (for example, which monitor modes your screen really supports).
-
-## How it works
-
-1. `eidolon edit PATH` resolves symlinks (so dotfile and stow setups work) and copies the file to a temp location.
-2. It opens the copy in `nano`.
-3. When you exit, it compares old and new as structured settings, not as a raw text diff.
-4. It runs checks against your real machine.
-5. It shows an **Effect View**: a BEFORE / AFTER card for each changed setting, with a status.
-6. You choose: apply, discard, or edit again. Nothing is applied by default.
-
-Every finding has one of three labels:
-
-| Label | Meaning |
-|---|---|
-| **VERIFIED** | Proven by code on your machine. |
-| **LIKELY** | A reasonable inference, not proven. |
-| **UNKNOWN** | Eidolon has no rule for it and makes no claim. |
-
-### Where AI fits
-
-Code finds the facts. **Gemma** (via the Gemini API) explains them in plain English and suggests a fix. The status of each finding always comes from code, never from the model, and a basic guard drops an AI explanation that contradicts a verified error. If the AI fails, times out, or you pass `--no-ai`, you still get the full verified report.
-
-### Suggest mode (experimental)
-
-```bash
-eidolon suggest ~/.config/hypr/monitors.conf "set my screen to 1920x1200 at 60Hz with scale 1"
-```
-
-**Gemma proposes, code verifies, you approve.**
-
-1. Gemma proposes config lines from your plain-English request.
-2. Each line passes a safety filter first: it must be a single `monitor` line, with no shell chaining.
-3. The lines go into the temp copy only, then run through the same checks as a manual edit.
-4. The change is labeled **AI-suggested**. An AI suggestion is never VERIFIED. Only code checks produce VERIFIED.
-5. You choose apply, discard, or edit again.
-
-Gemma can suggest wrong values. The checks catch what they know about (for example, an unsupported monitor mode), so read every suggestion before you apply it. Currently limited to Hyprland monitor lines. Anything else prints "not supported yet" and changes nothing.
-
-### Layout preview
-
-For monitor changes, Eidolon draws a schematic BEFORE / AFTER layout in the terminal. It is **not a screenshot**. Box sizes come from resolution divided by scale, and the layout is labeled LIKELY. If the new mode isn't available on your screen, the AFTER box turns red, and that part is VERIFIED.
-
-## Safety
-
-- Edits happen on a temp copy, never the real file.
-- Before applying, Eidolon checks a SHA-256 hash of the original. If something else changed the file, it refuses to apply.
-- Every apply makes a timestamped `.bak` backup.
-- `eidolon undo PATH` restores from backups, newest first. Each backup is used once.
-- `nano` is launched without a shell. Config contents are never executed.
-- No sudo is used.
-- The API key is read from `.env` (which is git-ignored) and is never printed in error messages.
+Eidolon is an offline-first Linux configuration analyzer. Its Hyprland adapter traces sourced files, parses legacy Hyprlang and Lua configuration without running it, compares temporary drafts with the current configuration, and checks changes against local rules and read-only Hyprland data. Applying changes requires an explicit prompt. AI explanations are optional and never determine validation results.
 
 ## Install
 
-Requires Python 3.10 or newer (developed on 3.14) and `nano`. The Hyprland checks use `hyprctl`.
+Arch packages used for local validation include `hyprland`, `hyprlang`, `grim`, `kitty`, `nano`, `python`, `python-pip`, `python-pillow` and `python-ruff`. Analysis also works without Hyprland. Runtime checks use `hyprctl` when available.
 
 ```bash
 git clone https://github.com/NullBenZ/Eidolon.git
 cd Eidolon
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .
-```
-
-For AI explanations, copy the example env file and add your Gemini API key:
-
-```bash
-cp .env.example .env
-# edit .env and set GEMINI_API_KEY
-```
-
-Check your setup:
-
-```bash
+python -m pip install -e '.[dev]'
 eidolon doctor
-eidolon doctor --test-ai
 ```
 
-## Usage
+## Everyday commands
 
 ```bash
-eidolon edit ~/.config/hypr/hyprland.conf      # edit with checks
-eidolon edit PATH --no-ai                       # fully offline, verified checks only
-eidolon edit PATH --show-diff                   # also show the raw line diff
-eidolon suggest PATH "plain-English request"    # AI proposes, code verifies (experimental)
-eidolon undo PATH                               # restore the most recent unused backup
-eidolon doctor [--test-ai]                      # check dependencies and AI setup
+eidolon analyze ~/.config/hypr/hyprland.lua
+eidolon check ~/.config/hypr/hyprland.conf
+eidolon analyze ~/.config/hypr/hyprland/decoration.lua --root ~/.config/hypr/hyprland.lua
+eidolon analyze ~/.config/hypr/hyprland.lua --json
+eidolon edit ~/.config/hypr/hyprland.lua --preview
+eidolon edit ~/.config/hypr/hyprland.conf --show-diff --no-ai
+eidolon undo ~/.config/hypr/hyprland.conf
+eidolon preview ~/.config/hypr/hyprland.lua --output /tmp/hypr-preview.png
+eidolon preview ~/.config/hypr/hyprland.lua --before /tmp/old.conf --output /tmp/comparison.png
+eidolon screenshot /tmp/live-desktop.png
 ```
 
-## What the Hyprland adapter checks
+The editor is selected from `--editor`, Eidolon settings, `VISUAL`, `EDITOR`, then `nano`. Use `--editor 'code --wait'` for graphical editors. Commands run without a shell.
 
-- Monitor mode vs the modes `hyprctl monitors` reports for your screen
-- Duplicate keybinds across the whole file
-- Commands in `exec`, `exec-once` and `bind ... exec` lines exist in your PATH
-- `source = ...` paths exist
-- `$variables` expand correctly
-- Lines it does not understand are reported as UNKNOWN or shown as a raw diff, never silently dropped as safe
+Edit creates a temporary draft, analyzes changes, and asks whether to apply, discard or edit again. A bare Enter never approves. Before saving, Eidolon checks the target and included files for changes since review. It stages and syncs the draft, preserves file mode, creates a backup and atomically replaces the target. Symlinks are followed. Hard-linked files are refused because replacing one link breaks the shared inode.
 
-## Status
+Backups are timestamped next to the target. Undo consumes the newest unused backup and records the replaced state, so repeated undo operations work in order.
 
-**Working and tested by hand:**
-- Safe edit flow: temp copy, hash check, apply, discard, and backup
-- Apply never happens on a bare Enter
-- Undo of the latest change, including after `suggest`
-- Monitor mode, duplicate bind, and command-in-PATH checks
-- Checks work in separately sourced keybind files (valid syntax)
-- Schematic layout preview for monitor changes
-- Gemma explanations, with fallback to verified-only output
-- `eidolon suggest` for monitor lines: valid proposals, unsupported-mode flagging, and out-of-scope requests
+## Findings
 
-**In progress or not fully verified:**
-- Undo across several applies (covered by automated tests; manual testing still ongoing)
-- Malformed bind lines in sourced files (for example `Super+T` instead of `SUPER, T`) fall back to a raw diff and are not yet reported as UNKNOWN
-- Exec lines with a `[rule]` prefix or `VAR=value` prefix may be misreported
-- Hyprland submaps are not specially handled (untested)
-- Duplicate-bind cards are not grouped into one card in every case
-- The Gemma call sometimes times out on the free tier. The tool falls back to verified-only output.
-- Layout preview boxes can get tall on small terminals
-- `suggest` supports monitor lines only, and "edit again" inside `suggest` reopens the original file, not the AI's proposal
-- No check yet for removing your last terminal-launching keybind
+Confidence and severity are separate. **VERIFIED** means a deterministic check established the stated fact. **LIKELY** means available evidence supports a prediction. **UNKNOWN** means the syntax or machine data did not support a conclusion. Severity is shown as error, warning or information. An option with no validation rule is never reported as checked successfully.
 
-## Limits
+Terminal findings include file, line, evidence and a recommendation where available. JSON output includes source text, setting values, effective values, dependencies, the include graph and findings.
 
-Eidolon lowers risk. It does not guarantee a config is safe. The parser understands only part of Hyprland's syntax, and anything else is reported as UNKNOWN or shown as a raw diff. It will never turn a finding it cannot prove into a VERIFIED one. It has only been tested on Arch Linux with Hyprland.
+## Configuration coverage
 
-**Privacy:** AI explanations send the changed settings and check results to the Gemini API. `suggest` sends your request plus your existing monitor lines (or the file's non-comment lines if there are none). `--no-ai` sends nothing.
+The ordered Hyprlang scanner handles nested sections, comments, quoted values, variable assignment and reassignment, monitor declarations and monitorv2 blocks, binding variants and submaps, startup commands, includes and repeated rules. Includes support relative paths, home expansion, globs, symlinks and circular-include detection. Draft overlays flow through the root configuration.
+
+The Lua frontend uses Tree-sitter and reads literal expressions only. It handles static tables, local strings and numbers, direct string concatenation, `hl.config`, `hl.monitor`, `hl.bind`, `hl.animation`, `hl.curve`, `hl.env`, `hl.exec_cmd`, `hl.on` startup callbacks and local `require` modules with literal returned tables. It never evaluates Lua. Dynamic expressions and functions remain unknown syntax.
+
+Parsed settings retain source location, text, category, value, effective value and variable dependencies. Repeated declarations and effective values are compared across files. Unknown source constructs remain visible.
+
+Checks include monitor mode syntax and available modes, scale and position syntax, display overlap, all-disabled output rules, duplicate bindings, command prefixes and executable lookup, include resolution, unresolved variables, overridden settings, common option types and ranges, colors, animation curves, booleans, workspace arguments and a basic terminal-launch recovery warning.
+
+The tested Hyprland version exposes over 400 runtime option descriptions. Eidolon uses local descriptions to guide type checks, but validation remains partial. Workspace rules, device sections, window and layer rule expressions, plugins, some dispatchers and special monitor modes can remain unknown. A verified available mode describes the local reported mode list, not future hardware state.
+
+## Visual previews
+
+The Pillow renderer creates a labeled simulation with a generated mountain wallpaper, code editor, terminal and file manager. It uses parsed monitor geometry, scale, gaps, border size and colors, opacity, rounding, blur, shadow and selected layouts. Before and after images share the same scene. Negative coordinates and differently scaled outputs are supported.
+
+`--before` creates a side-by-side image and separate before and after PNG files. Without an output path, Eidolon uses a temporary directory. Kitty graphics display is attempted inside Kitty. `--open` asks the system image viewer to open the image.
+
+Supply an image with `--wallpaper`. Eidolon never captures the screen for a preview. `eidolon screenshot OUTPUT.png` is a separate explicit live capture command using `grim`.
+
+The isolated Hyprland backend is not implemented. Selecting `--backend isolated` reports the limitation and uses local simulation. Simulated tiling and effects are approximate, not compositor screenshots.
+
+## Optional AI
+
+AI is disabled by default. Configure `~/.config/eidolon/config.toml` or `$XDG_CONFIG_HOME/eidolon/config.toml`.
+
+```toml
+[ai]
+enabled = false
+provider = "ollama"
+model = "qwen2.5:7b"
+base_url = "http://127.0.0.1:11434"
+api_key_env = "EIDOLON_API_KEY"
+timeout = 20
+
+[editor]
+command = ""
+
+[preview]
+backend = "auto"
+open_image = false
+```
+
+For Ollama, install Ollama and pull a local model, then run `eidolon edit FILE --ai`. For a local OpenAI-compatible server, set `provider = "openai-compatible"`, its `base_url` and a model identifier. Local endpoints need no key.
+
+Supported formats include OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages, Gemini generateContent, OpenRouter's compatible endpoint and Ollama chat. Provider, model, URL, key environment variable and timeout have CLI overrides.
+
+```bash
+export EIDOLON_API_KEY='your-key'
+eidolon edit ~/.config/hypr/hyprland.conf --ai --provider openai-compatible \
+  --base-url https://your-endpoint.example/v1 --model your-model
+```
+
+Secrets come from the named environment variable. Eidolon does not load `.env` files automatically. Explanations send recognized visual changes and selected validation evidence. Suggestions receive a small set of allowed visual settings. Command lines, unknown syntax, source files and screenshots are not sent. Suggestions are filtered to literal monitor or visual options, checked locally and shown in the usual review flow. AI output is never validation.
+
+## Settings under review
+
+Categories include general, decoration, input, touchpad, gestures, animations, bezier curves, dwindle, master, scrolling, misc, render, XWayland, monitors, workspaces, workspace rules, window rules, layer rules, keybindings, submaps, environment variables, startup, sources, variables, device, plugin and debug directives. Recognition does not imply full semantic validation. Unsupported directives are preserved as unknown findings in comparisons.
 
 ## Development
 
 ```bash
-pip install -e ".[dev]"
-pytest
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+python -m pytest -q
+ruff check eidolon tests/test_analysis.py tests/test_providers.py tests/test_transactions.py tests/test_preview.py
+python -m build
 ```
 
-## Roadmap
+Hyprland parsing lives in `eidolon/adapters/hyprland`. File transactions are in `eidolon/storage.py`, AI providers in `eidolon/ai.py`, CLI flows in `eidolon/core.py` and `eidolon/cli.py`, and image generation in `eidolon/scene.py` and `eidolon/preview.py`.
 
-- Local model support (Ollama), so configs never leave your machine
-- `suggest` for keybinds and startup commands
-- More adapters: SSH, systemd, Git
-- A check for removing your last terminal-launching keybind
+## Privacy and limits
 
-## Contributing
-
-Adapters are the extension point. Each one is a parser plus a set of checks, with tests. Look in `eidolon/adapters/` and open an issue or a pull request.
+Normal use works offline without an API key. Compositor queries use read-only JSON commands. Configuration contents are never executed. AI calls require explicit enablement. Screenshots require the explicit screenshot command. Eidolon reduces risk and reports uncertainty. Review proposed settings before applying them.
 
 ## License
 
-MIT. See `LICENSE`.
-
----
+MIT. See [LICENSE](LICENSE).
 
 Built at Hacktoberfest Hack Day Amaravati x FOSS SRM AP.

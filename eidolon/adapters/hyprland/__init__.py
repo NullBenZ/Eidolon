@@ -1,9 +1,13 @@
-from .models import HyprlandConfig, MonitorInfo, Mode
-from .parser import parse_config
-from .monitor_parser import parse_hyprctl_monitors
 from .checks import run_checks
+from .models import HyprlandConfig, Mode, MonitorInfo
+from .monitor_parser import parse_hyprctl_monitors
+from .parser import parse_config
 
 __all__ = [
-    "HyprlandConfig", "MonitorInfo", "Mode",
-    "parse_config", "parse_hyprctl_monitors", "run_checks"
+    "HyprlandConfig",
+    "Mode",
+    "MonitorInfo",
+    "parse_config",
+    "parse_hyprctl_monitors",
+    "run_checks",
 ]

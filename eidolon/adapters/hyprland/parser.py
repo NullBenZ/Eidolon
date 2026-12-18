@@ -1,122 +1,347 @@
+"""Ordered Hyprlang scanner. Includes are expanded at the point of declaration."""
+
 import re
-from typing import Dict, List
+from collections.abc import Callable, Iterator
+
 from .models import (
-    HyprlandConfig, MonitorDirective, BindDirective, ExecDirective, SourceDirective, UnknownDirective
+    BindDirective,
+    Directive,
+    ExecDirective,
+    HyprlandConfig,
+    MonitorDirective,
+    SourceDirective,
+    UnknownDirective,
 )
 
-def expand_variables(line: str, variables: Dict[str, str]) -> str:
-    """Expands $VAR with its value, prioritizing longer variable names first."""
-    sorted_vars = sorted(variables.keys(), key=len, reverse=True)
-    res = line
-    for v in sorted_vars:
-        # replace exact variable (not a substring of a longer var)
-        # using simple replace since vars start with $
-        res = res.replace(f"${v}", variables[v])
-    return res
+VARIABLE = re.compile(r"(?<!\\)\$(?:\{([\w-]+)\}|([\w-]+))")
+SECTIONS = {
+    "general",
+    "decoration",
+    "input",
+    "gestures",
+    "animations",
+    "dwindle",
+    "master",
+    "scrolling",
+    "misc",
+    "render",
+    "xwayland",
+    "device",
+    "plugin",
+    "debug",
+    "binds",
+    "cursor",
+    "group",
+    "ecosystem",
+    "opengl",
+    "experimental",
+    "quirks",
+    "layouts",
+    "layout",
+    "touchpad",
+}
+REPEAT = {
+    "workspace",
+    "workspacerule",
+    "windowrule",
+    "windowrulev2",
+    "layerrule",
+    "animation",
+    "bezier",
+    "gesture",
+    "env",
+    "envd",
+    "submap",
+    "unbind",
+    "plugin",
+    "permission",
+    "monitorv2",
+}
+MAX_VALUE = 65536
+
+
+def expand_variables(line: str, variables: dict[str, str]) -> str:
+    size = 0
+
+    def replace(m):
+        nonlocal size
+        value = variables.get(m[1] or m[2], m[0])
+        size += len(value)
+        if size > MAX_VALUE:
+            raise ValueError("Variable expansion exceeded 64 KiB")
+        return value
+
+    return VARIABLE.sub(replace, line)
+
+
+def tokens(line: str, separators: str) -> Iterator[tuple[str, str]]:
+    """Split only outside quotes. Hyprlang doubles a literal hash."""
+    buf = []
+    quote = ""
+    i = 0
+    while i < len(line):
+        c = line[i]
+        i += 1
+        if c == "\\" and i < len(line):
+            buf.extend((c, line[i]))
+            i += 1
+        elif quote:
+            if c == quote:
+                quote = ""
+            buf.append(c)
+        elif c in "'\"":
+            quote = c
+            buf.append(c)
+        elif c == "#" and "#" in separators and line[i : i + 1] == "#":
+            buf.append("#")
+            i += 1
+        elif c in separators:
+            yield "".join(buf).strip(), c
+            buf = []
+            if c == "#":
+                return
+        else:
+            buf.append(c)
+    yield "".join(buf).strip(), ""
+
+
+def fields(value: str) -> list[str]:
+    return [s for s, _ in tokens(value, ",")]
+
+
+def statements(line: str):
+    # Once '=' occurs, braces in shell commands, regexes and variables are data.
+    line = next(tokens(line, "#"))[0]
+    while line:
+        if line.startswith("}"):
+            yield "}", None
+            line = line[1:].strip()
+            continue
+        key, eq, value = line.partition("=")
+        if "{" in key:
+            name, _, rest = line.partition("{")
+            yield name.strip(), "{"
+            line = rest.strip()
+            if line.endswith("}") and "=" in line:
+                inner = line[:-1].strip()
+                yield from statements(inner)
+                yield "}", None
+                return
+        else:
+            yield key.strip(), value.strip() if eq else None
+            return
+
+
+def normalize(key: str) -> str:
+    return key.replace(":", ".").lower()
+
+
+class Parser:
+    def __init__(self, include: Callable | None = None):
+        self.config = HyprlandConfig()
+        self.include = include
+        self.submap = ""
+        self.bindings = {}
+        self.last = {}
+        self.modules = {}
+        self.total = 0
+
+    def add(
+        self,
+        file: str,
+        n: int,
+        raw: str,
+        key: str,
+        value: str,
+        *,
+        problem="",
+        lua=False,
+        deps=(),
+        scope="",
+    ):
+        cfg = self.config
+        if not lua:
+            deps = [m[1] or m[2] for m in VARIABLE.finditer(value)]
+        effective = value if lua else expand_variables(value, cfg.variables)
+        unresolved = [] if lua else [m[1] or m[2] for m in VARIABLE.finditer(effective)]
+        self.total += len(effective) + len(raw)
+        if self.total > 32 * 1024 * 1024 or len(cfg.settings) >= 100000:
+            raise ValueError("Configuration expansion limit exceeded")
+        key = key if key.startswith("$") else normalize(key)
+        common = {
+            "file": file,
+            "line_number": n,
+            "raw_line": raw,
+            "setting": key,
+            "value": value,
+            "effective": effective,
+            "dependencies": list(deps),
+            "unresolved": unresolved,
+            "scope": scope,
+            "problem": problem,
+        }
+        parts = fields(effective)
+        section = key.partition(".")[0]
+        item = None
+        if key.startswith("$"):
+            if not lua:
+                cfg.variables[key[1:]] = effective
+            item = Directive(**common, category="Variable")
+        elif key == "monitor":
+            name, res, pos, scale = (parts + [""] * 4)[:4]
+            item = MonitorDirective(
+                **common,
+                category="Monitor",
+                name=name,
+                resolution=res,
+                position=pos,
+                scale=scale,
+                extras=parts[4:],
+            )
+            cfg.monitors.append(item)
+        elif re.fullmatch("bind[lrmenitdsopaucg]*", key) and key != "binds":
+            desc = "d" in key[4:]
+            index = 3 if desc else 2
+            if len(parts) > index and "+" not in parts[0] and parts[1] and parts[index]:
+                item = BindDirective(
+                    **common,
+                    category="Keybind",
+                    variant=key,
+                    mods=parts[0],
+                    key=parts[1],
+                    description=parts[2] if desc else "",
+                    dispatcher=parts[index],
+                    arg=",".join(parts[index + 1 :]),
+                    submap=self.submap,
+                )
+                cfg.binds.append(item)
+                self.bindings.setdefault(item.signature, []).append(item)
+        elif key in {"exec", "exec-once", "execr", "execr-once", "exec-shutdown"}:
+            item = ExecDirective(
+                **common,
+                category="Startup",
+                is_once=key.endswith("-once"),
+                command=effective,
+            )
+            cfg.execs.append(item)
+        elif key in {"source", "require", "dofile"}:
+            path = effective
+            if len(path) > 1 and path[0] in "'\"" and path[-1] == path[0]:
+                path = path[1:-1]
+            item = SourceDirective(
+                **common, category="Source", path=path.replace("\\ ", " ")
+            )
+            cfg.sources.append(item)
+        elif section in REPEAT or (section in SECTIONS and "." in key):
+            if key == "unbind" and len(parts) == 2:
+                sig = (
+                    (self.submap + "/" if self.submap else "")
+                    + " ".join(sorted(parts[0].lower().split()))
+                    + ":"
+                    + parts[1].lower()
+                )
+                for binding in self.bindings.pop(sig, []):
+                    binding.overridden = True
+            if key == "submap":
+                self.submap = "" if effective == "reset" else effective
+            item = Directive(**common, category=section.capitalize())
+        if item is None:
+            item = UnknownDirective(
+                **common, content=effective if not key else raw.strip()
+            )
+            cfg.unknowns.append(item)
+        if (
+            (section in SECTIONS and "." in key and not scope)
+            or key.startswith("$")
+            and not lua
+            or key == "monitor"
+        ):
+            ident = key if key != "monitor" else "monitor." + item.name
+            if ident in self.last and not key.startswith("$"):
+                self.last[ident].overridden = True
+            self.last[ident] = item
+            cfg.effective[ident] = effective
+        cfg.settings.append(item)
+        if isinstance(item, SourceDirective) and self.include:
+            self.include(item)
+        return item
+
+    def parse(self, content: str, file="<memory>"):
+        lines = content.splitlines()
+        if not self.config.settings:
+            self.config.raw_lines = lines
+        stack = []
+        for n, raw in enumerate(lines, 1):
+            if len(raw) > MAX_VALUE:
+                raise ValueError(f"Line too long at {file}:{n}")
+            for key, value in statements(raw):
+                if key == "}" and stack:
+                    section, start, _ = stack.pop()
+                    if section == "monitorv2":
+                        block = [
+                            s
+                            for s in self.config.settings
+                            if s.file == file and s.scope == f"monitorv2@{start}"
+                        ]
+                        options = {
+                            s.setting.partition(".")[2]: s.effective for s in block
+                        }
+                        values = [options.pop("output", "")]
+                        if options.pop("disabled", "false").lower() in {
+                            "true",
+                            "yes",
+                            "1",
+                            "on",
+                        }:
+                            values.append("disable")
+                        else:
+                            values.extend(
+                                options.pop(k, d)
+                                for k, d in (
+                                    ("mode", "preferred"),
+                                    ("position", "auto"),
+                                    ("scale", "auto"),
+                                )
+                            )
+                        self.add(
+                            file,
+                            start,
+                            "\n".join(lines[start - 1 : n]),
+                            "monitor",
+                            ",".join(values + [f"{k}={v}" for k, v in options.items()]),
+                        )
+                elif value == "{" and key and "=" not in raw.partition("{")[0]:
+                    if len(stack) >= 64:
+                        raise ValueError("Section depth limit exceeded")
+                    stack.append((key, n, raw))
+                elif value is None or not key:
+                    self.add(
+                        file,
+                        n,
+                        raw,
+                        "",
+                        raw.strip(),
+                        problem="Unmatched brace" if key == "}" else "",
+                    )
+                else:
+                    scope = "/".join(
+                        f"{s}@{i}"
+                        for s, i, _ in stack
+                        if s in {"windowrule", "layerrule", "device", "monitorv2"}
+                    )
+                    self.add(
+                        file,
+                        n,
+                        raw,
+                        ".".join([s for s, _, _ in stack] + [key]),
+                        value,
+                        scope=scope,
+                    )
+        for _, n, raw in stack:
+            self.add(file, n, raw, "", raw, problem="Unclosed section")
+
 
 def parse_config(content: str) -> HyprlandConfig:
-    config = HyprlandConfig()
-    config.raw_lines = content.splitlines()
-    
-    # First pass: collect variables ($VAR = value)
-    var_pattern = re.compile(r'^\s*\$([a-zA-Z0-9_]+)\s*=\s*(.*)$')
-    
-    for line in config.raw_lines:
-        line_no_comment = line.split('#')[0].strip()
-        if not line_no_comment:
-            continue
-        m = var_pattern.match(line_no_comment)
-        if m:
-            config.variables[m.group(1)] = m.group(2).strip()
-
-    # Second pass: parse directives
-    for i, line in enumerate(config.raw_lines):
-        line_num = i + 1
-        line_no_comment = line.split('#')[0].strip()
-        if not line_no_comment:
-            continue
-            
-        expanded = expand_variables(line_no_comment, config.variables)
-        
-        # skip variable definitions
-        if var_pattern.match(line_no_comment):
-            continue
-        
-        # parse monitor
-        if expanded.startswith("monitor") and "=" in expanded:
-            val = expanded.split("=", 1)[1].strip()
-            parts = [p.strip() for p in val.split(',')]
-            name = parts[0] if len(parts) > 0 else ""
-            res = parts[1] if len(parts) > 1 else ""
-            pos = parts[2] if len(parts) > 2 else ""
-            scale = parts[3] if len(parts) > 3 else ""
-            config.monitors.append(MonitorDirective(
-                raw_line=line, line_number=line_num,
-                name=name, resolution=res, position=pos, scale=scale
-            ))
-                
-        # parse bind
-        elif expanded.startswith("bind"):
-            m = re.match(r'^(bind[a-z]*)\s*=\s*(.*)$', expanded)
-            parsed_bind = False
-            if m:
-                variant = m.group(1)
-                args_str = m.group(2)
-                # Split by comma
-                parts = [p.strip() for p in args_str.split(',')]
-                
-                # Check for valid modifier and known dispatcher
-                # Hyprland binds have at least 3 parts: mod, key, dispatcher
-                if len(parts) >= 3:
-                    mods = parts[0]
-                    key = parts[1]
-                    dispatcher = parts[2]
-                    arg = ",".join(parts[3:]) if len(parts) > 3 else ""
-                    
-                    # Basic validation for "valid modifier field" and "known dispatcher"
-                    # User said "does not have a valid modifier field and a known dispatcher"
-                    # We can check if mods is well-formed (e.g. no '+', space)
-                    # and dispatcher is known.
-                    known_dispatchers = {"exec", "execr", "killactive", "workspace", "movetoworkspace", "togglefloating", "fullscreen", "pseudo", "pin", "exit"}
-                    # The user specifically complained about "Super+T" (which uses + instead of , or is invalid in Hyprland)
-                    if "+" not in mods and dispatcher in known_dispatchers:
-                        config.binds.append(BindDirective(
-                            raw_line=line, line_number=line_num,
-                            variant=variant, mods=mods, key=key, dispatcher=dispatcher, arg=arg
-                        ))
-                        parsed_bind = True
-                        
-            if not parsed_bind:
-                config.unknowns.append(UnknownDirective(
-                    raw_line=line, line_number=line_num,
-                    content=expanded
-                ))
-        
-        # parse exec / exec-once
-        elif expanded.startswith("exec-once") and "=" in expanded:
-            val = expanded.split("=", 1)[1].strip()
-            config.execs.append(ExecDirective(
-                raw_line=line, line_number=line_num,
-                is_once=True, command=val
-            ))
-        elif expanded.startswith("exec") and not expanded.startswith("exec-once") and "=" in expanded:
-            val = expanded.split("=", 1)[1].strip()
-            config.execs.append(ExecDirective(
-                raw_line=line, line_number=line_num,
-                is_once=False, command=val
-            ))
-            
-        # parse source
-        elif expanded.startswith("source") and "=" in expanded:
-            val = expanded.split("=", 1)[1].strip()
-            config.sources.append(SourceDirective(
-                raw_line=line, line_number=line_num,
-                path=val
-            ))
-        else:
-            config.unknowns.append(UnknownDirective(
-                raw_line=line, line_number=line_num,
-                content=expanded
-            ))
-            
-    return config
+    parser = Parser()
+    parser.parse(content)
+    return parser.config
