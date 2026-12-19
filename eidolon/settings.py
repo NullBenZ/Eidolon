@@ -36,14 +36,28 @@ class Editor(Section):
 
 
 class Preview(Section):
-    backend: Literal["auto", "simulated", "isolated"] = "auto"
+    backend: Literal["auto", "nested", "simulated", "isolated"] = "auto"
     open_image: bool = False
+    enabled: bool = True
+    auto_preview: bool = True
+    keep_images: bool = False
+    display: Literal["auto", "inline", "viewer", "text"] = "auto"
+    comparison: Literal["side", "slider", "before", "after"] = "slider"
+    timeout: float = Field(default=15, ge=1, le=60)
+    wallpaper: str = ""
+
+
+class UI(Section):
+    theme: Literal["tokyo-night", "native", "light"] = "tokyo-night"
+    compact: bool = True
+    show_existing_issues: bool = False
 
 
 class Settings(Section):
     ai: AI = AI()
     editor: Editor = Editor()
     preview: Preview = Preview()
+    ui: UI = UI()
 
 
 def load_settings(**overrides) -> Settings:

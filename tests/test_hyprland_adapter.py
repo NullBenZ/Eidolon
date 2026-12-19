@@ -1,10 +1,8 @@
-import pytest
 from pathlib import Path
 from unittest.mock import patch
-from eidolon.adapters.hyprland import (
-    parse_config, parse_hyprctl_monitors, run_checks, Mode
-)
-from eidolon.models import Label
+
+from eidolon.adapters.hyprland import parse_config, parse_hyprctl_monitors, run_checks
+
 
 def test_parse_hyprctl_monitors(tmp_path):
     fixture_path = Path(__file__).parent / "fixtures" / "monitor_edp1.txt"

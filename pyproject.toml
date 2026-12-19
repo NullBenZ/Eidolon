@@ -26,3 +26,6 @@ dev = [
 
 [project.scripts]
 eidolon = "eidolon.cli:main"
+
+[tool.setuptools.package-data]
+eidolon = ["host.c", "viewer.html"]

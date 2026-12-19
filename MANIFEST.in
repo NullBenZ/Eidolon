@@ -1,0 +1,1 @@
+include tools/build-host.sh tools/verify-previews.py docs/gaps-out.png

@@ -1,0 +1,241 @@
+"""Literal byte-span corrections. Recompute after every individual selection."""
+
+import re
+from dataclasses import dataclass
+from difflib import get_close_matches
+from pathlib import Path
+
+from .adapters.hyprland.geometry import mode
+from .adapters.hyprland.values import (
+    BOOLEANS,
+    GAPS,
+    INTS,
+    OPACITY,
+    installed_types,
+    validate,
+)
+from .visual import NESTED
+
+
+@dataclass(frozen=True)
+class Fix:
+    label: str
+    start: int
+    end: int
+    expected: bytes
+    replacement: bytes
+
+    def apply(self, data):
+        if data[self.start : self.end] != self.expected:
+            raise ValueError("Draft changed. Review the new value first.")
+        return data[: self.start] + self.replacement + data[self.end :]
+
+
+def lua_spans(raw, monitor):
+    from .adapters.hyprland.lua import LANGUAGE, TreeParser, children, table
+
+    tree = TreeParser(LANGUAGE).parse(raw if monitor else b"return {" + raw + b"}")
+    root = tree.root_node
+    if root.has_error:
+        return {}
+    if monitor:
+        call = children(root)[0]
+        if call.type != "function_call":
+            return {}
+        fields = table(children(call.child_by_field_name("arguments"))[0])
+        offset = 0
+    else:
+        fields = table(children(children(children(root)[0])[0])[0])
+        offset = len(b"return {")
+    result = {}
+    for key, v, f in fields:
+        name = f.child_by_field_name("name")
+        if not monitor and name and name.type == "identifier":
+            result["key"] = (name.start_byte - offset, name.end_byte - offset)
+        if not key or key in result:
+            return {}
+        if v.type in {"string", "number", "true", "false"} or (
+            v.type == "unary_expression" and re.fullmatch(rb"-[0-9.]+", v.text)
+        ):
+            result[key if monitor else "value"] = (
+                v.start_byte - offset,
+                v.end_byte - offset,
+            )
+        else:
+            return {}
+    return result
+
+
+def spans(raw, monitor, lua):
+    if lua:
+        try:
+            return lua_spans(raw, monitor)
+        except (IndexError, ValueError, AttributeError):
+            return {}
+    match = re.fullmatch(rb"\s*([\w.:-]+)\s*=\s*([^#{}\r\n]+?)[ \t]*(?:#.*)?", raw)
+    if not match:
+        return {}
+    if not monitor:
+        return {"value": match.span(2), "key": match.span(1)}
+    if match[1].lower() != b"monitor" or any(ch in match[2] for ch in b"'\"()"):
+        return {}
+    result = {}
+    start = match.start(2)
+    for key, val in zip(("output", "mode", "position", "scale"), match[2].split(b",")):
+        if val.strip() or key == "output":
+            result[key] = (
+                start + len(val) - len(val.lstrip()),
+                start + (len(val.rstrip()) if val.strip() else len(val)),
+            )
+        start += len(val) + 1
+    return result
+
+
+def alternatives(old, new, path, data, findings, monitors):
+    lua = path.suffix == ".lua"
+    lines = data.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    previous = {}
+    for s in old.settings:
+        if not s.overridden and Path(s.file).resolve() == path and not s.dependencies:
+            previous[s.setting, getattr(s, "name", "")] = s
+    rules = {}
+    for f in findings:
+        rules.setdefault((f.source, f.line_number, f.title), set()).add(f.rule_id)
+    fixes = []
+    known = BOOLEANS | INTS | GAPS | NESTED | installed_types().keys()
+    for s in new.settings:
+        if (
+            s.overridden
+            or s.dependencies
+            or s.unresolved
+            or s.problem
+            or s.scope
+            or not s.setting
+            or Path(s.file).resolve() != path
+        ):
+            continue
+        monitor = s.category == "Monitor"
+        ids = rules.get((s.file, s.line_number, s.setting), set())
+        key = s.setting
+        if (
+            not ids.intersection(
+                {"HYP-004", "HYP-MODE", "HYP-SCALE", "HYP-003", "HYP-VALUE"}
+            )
+            and not (monitor and not s.name and monitors)
+            and (key in known or "." not in key)
+        ):
+            continue
+        raw = s.raw_line.encode()
+        if (
+            not raw
+            or (not lua and "##" in s.raw_line)
+            or not 1 <= s.line_number <= len(lines)
+        ):
+            continue
+        start = offsets[s.line_number - 1]
+        limit = offsets[s.line_number] + len(raw) - 1
+        base = data.find(raw, start, limit)
+        if base < 0 or data.find(raw, base + 1, limit) >= 0:
+            continue
+        fields = spans(raw, monitor, lua)
+        prior = previous.get((key, getattr(s, "name", "")))
+
+        def offer(field, value, label, fields=fields, raw=raw, base=base, s=s):
+            if field not in fields:
+                return
+            a, b = fields[field]
+            original = raw[a:b]
+            if lua and field in {"output", "mode"}:
+                if not re.fullmatch(r"[a-zA-Z0-9@_.:-]+", value):
+                    return
+                quote = "'" if original.startswith(b"'") else '"'
+                value = quote + value + quote
+            replacement = value.encode()
+            if replacement != original:
+                fixes.append(
+                    Fix(
+                        f"Line {s.line_number} · {label}",
+                        base + a,
+                        base + b,
+                        original,
+                        replacement,
+                    )
+                )
+
+        if monitor:
+            if ids & {"HYP-004", "HYP-MODE"}:
+                offer("mode", "preferred", "Use preferred")
+                for m in monitors or []:
+                    if m.name == s.name:
+                        for item in m.available_modes[:24]:
+                            value = f"{item.resolution}@{item.refresh_rate:g}"
+                            if mode(value):
+                                offer("mode", value, "Use " + value)
+                if prior and (
+                    mode(prior.resolution) or prior.resolution == "preferred"
+                ):
+                    offer("mode", prior.resolution, "Restore " + prior.resolution)
+            if "HYP-SCALE" in ids:
+                offer("scale", "1", "Use scale 1")
+                if (
+                    prior
+                    and re.fullmatch(r"\d+(?:\.\d+)?", prior.scale)
+                    and float(prior.scale) > 0
+                ):
+                    offer("scale", prior.scale, "Restore scale " + prior.scale)
+            if "HYP-003" in ids or not s.name:
+                for m in monitors or []:
+                    if re.fullmatch(r"[\w.-]+", m.name) and not any(
+                        o.name == m.name for o in new.monitors
+                    ):
+                        offer("output", m.name, "Select " + m.name)
+        elif "HYP-VALUE" in ids:
+            values = []
+            if key in BOOLEANS or installed_types().get(key) == "boolean":
+                values = ["true", "false"]
+            elif key in OPACITY:
+                values = ["1.0"]
+            elif (
+                key in INTS
+                or key in GAPS
+                or key in {"decoration.rounding_power", "master.mfact"}
+            ):
+                values = ["1"]
+            for value in values:
+                offer("value", value, f"Set {key} to {value}")
+            if (
+                prior
+                and validate(key, prior.value) == ""
+                and re.fullmatch(r"-?[\d.]+|true|false", prior.value)
+            ):
+                offer("value", prior.value, "Restore " + prior.value)
+        elif (
+            "key" in fields
+            and key not in known
+            and len(key) < 80
+            and key.split(".")[0]
+            in {"general", "decoration", "input", "master", "dwindle"}
+        ):
+            candidates = get_close_matches(
+                key,
+                [k for k in known if k.rpartition(".")[0] == key.rpartition(".")[0]],
+                n=2,
+                cutoff=0.86,
+            )
+            if (
+                len(candidates) == 1
+                and candidates[0] not in new.effective
+                and validate(candidates[0], s.value) == ""
+            ):
+                a, b = fields["key"]
+                fixed = re.sub(
+                    r"[\w-]+$", candidates[0].split(".")[-1], raw[a:b].decode()
+                )
+                offer("key", fixed, "Correct spelling to " + fixed)
+    distinct = {}
+    for fix in fixes:
+        distinct.setdefault((fix.start, fix.end, fix.replacement), fix)
+    return list(distinct.values())

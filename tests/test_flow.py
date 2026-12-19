@@ -1,8 +1,10 @@
-import pytest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from eidolon.core import handle_edit, handle_undo
+
 
 @patch("eidolon.core.subprocess.run")
 @patch("eidolon.core.Prompt.ask")

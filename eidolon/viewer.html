@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Eidolon · Comparison</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101218;color:#c0caf5;font:14px system-ui;display:flex;flex-direction:column;height:100dvh}
+header,footer,nav{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+header,footer{padding:10px 2vw;gap:12px}header{border-bottom:1px solid #2c3040}
+footer{border-top:1px solid #2c3040;justify-content:space-between}
+strong{font-weight:550;color:#7dcfff}code{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}
+button,a{padding:7px 11px;border:0;background:none;border-radius:5px;font:inherit;color:inherit;text-decoration:none;cursor:pointer}
+button:hover,a:hover{background:#232839}button[aria-pressed=true]{color:#101218;background:#a5baff}
+main{position:relative;flex:1;overflow:hidden;min-height:80px;touch-action:none;cursor:grab;background:#090b10;user-select:none}
+main:active{cursor:grabbing}figure{margin:0;position:absolute;inset:0;overflow:hidden}
+img{position:absolute;left:50%;top:50%;transform-origin:center;pointer-events:none}
+#split{position:absolute;inset:0 auto 0 50%;width:24px;transform:translateX(-50%);cursor:ew-resize;background:linear-gradient(90deg,transparent 45%,white 46% 54%,transparent 55%)}
+#split:before{content:"‹ ›";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:white;color:#111523;border-radius:50%;width:34px;line-height:34px;text-align:center;font-size:18px}
+aside{font:13px/1.5 monospace;white-space:pre-wrap;padding:8px 2vw;max-height:16vh;overflow:auto;overflow-wrap:anywhere;color:#a9b1d6}
+output{font-variant-numeric:tabular-nums;min-width:5ch;text-align:center}
+@media(max-width:720px){header nav{order:3;width:100%}button,a{padding:5px 7px}header,footer{gap:5px}}
+</style>
+<header><strong>Eidolon</strong><code>@TITLE@</code>
+<nav><button data-mode="before">Before</button><button data-mode="side">Side by side</button><button data-mode="slider">Slider</button><button data-mode="after">After</button></nav>
+<button id="full" title="Fullscreen (F)">Fullscreen</button></header>
+<main id="stage">
+<figure id="left"><img alt="Before" src="@BEFORE@"></figure>
+<figure id="right"><img alt="After" src="@AFTER@"></figure>
+<div id="split" role="slider" aria-label="Before percentage" tabindex="0"></div>
+</main>
+<aside>@DETAILS@</aside>
+<footer><nav><button id="less" aria-label="Zoom out">−</button><output id="level"></output><button id="more" aria-label="Zoom in">+</button><button id="fit">Fit</button><button id="actual">1:1</button></nav>
+<nav>Save <a id="saveA" download="before.png">Before</a><a id="saveB" download="after.png">After</a><a download="comparison.png" href="@PAIR@">Comparison</a></nav></footer>
+<script>
+const el=id=>document.getElementById(id),stage=el('stage'),a=el('left'),b=el('right'),split=el('split'),images=[a.firstChild,b.firstChild]
+let mode='@MODE@',ratio=50,zoom=0,x=0,y=0,scale=1,drag=null
+function draw(){
+ const side=mode==='side', slider=mode==='slider'
+ a.hidden=mode==='after';b.hidden=mode==='before';split.hidden=!slider
+ a.style.right=side?'50%':'0';b.style.left=side?'50%':'0'
+ b.style.clipPath=slider?'inset(0 0 0 '+ratio+'%)':'none'
+ split.style.left=ratio+'%';split.setAttribute('aria-valuenow',Math.round(ratio))
+ scale=zoom||Math.min(...images.filter(i=>!i.parentElement.hidden).flatMap(i=>[stage.clientWidth/(side?2:1)/i.naturalWidth,stage.clientHeight/i.naturalHeight]))
+ for(const i of images)i.style.transform='translate(-50%,-50%) translate('+x+'px,'+y+'px) scale('+scale+')'
+ el('level').textContent=Math.round(100*scale)+'%'
+ document.querySelectorAll('[data-mode]').forEach(btn=>btn.setAttribute('aria-pressed',btn.dataset.mode===mode))
+}
+function reset(m){mode=m;x=y=zoom=0;draw()}
+function magnify(n){zoom=Math.min(10,Math.max(.05,scale*n));draw()}
+document.querySelectorAll('[data-mode]').forEach(btn=>btn.onclick=()=>reset(btn.dataset.mode))
+el('saveA').href=images[0].src;el('saveB').href=images[1].src
+el('fit').onclick=()=>reset(mode);el('actual').onclick=()=>{x=y=0;zoom=1;draw()}
+el('less').onclick=()=>magnify(.8);el('more').onclick=()=>magnify(1.25)
+el('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()
+stage.onwheel=e=>{e.preventDefault();magnify(e.deltaY<0?1.1:1/1.1)}
+stage.onpointerdown=e=>{drag=e.target;stage.setPointerCapture(e.pointerId)}
+stage.onlostpointercapture=()=>drag=null
+stage.onpointermove=e=>{if(!drag)return
+ if(drag===split)ratio=Math.min(100,Math.max(0,100*(e.clientX-stage.getBoundingClientRect().left)/stage.clientWidth))
+ else{x+=e.movementX;y+=e.movementY}draw()}
+onkeydown=e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey)return
+ const k=e.key.toLowerCase()
+ if(e.target===split&&['arrowleft','arrowright'].includes(k)){ratio=Math.max(0,Math.min(100,ratio+(k==='arrowleft'?-2:2)));draw();return}
+ const m={arrowleft:'before',arrowright:'after',' ':mode==='side'?'slider':'side',s:'slider'}[k]
+ if(m){e.preventDefault();reset(m)}
+ if(k==='0')reset(mode)
+ if(k==='f')el('full').click()
+ if(k==='+'||k==='-')magnify(k==='+'?1.25:.8)
+ if(k==='escape'&&!document.fullscreenElement)window.close()
+}
+onload=onresize=draw
+</script></html>

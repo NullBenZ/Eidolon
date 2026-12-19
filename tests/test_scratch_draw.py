@@ -1,7 +1,8 @@
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
-from typing import Optional, List
+
 
 class ParsedMon:
     def __init__(self, name, w, h, x, y, scale, res_str, pos_str, scale_str):
@@ -18,7 +19,7 @@ class ParsedMon:
         self.is_error = False
         self.error_text = ""
 
-def _parse_monitor_state(state_str: str, name: str) -> Optional[ParsedMon]:
+def _parse_monitor_state(state_str: str, name: str) -> ParsedMon | None:
     if not state_str: return None
     import re
     m = re.match(r"Res:\s*(.*?)\s*\|\s*Pos:\s*(.*?)\s*\|\s*Scale:\s*(.*)", state_str)

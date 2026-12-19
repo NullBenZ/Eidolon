@@ -1,10 +1,8 @@
 """
 Show AI mock output for the report.
 """
-import sys
-from pathlib import Path
-from eidolon.models import Finding, Label, Severity
 from eidolon.adapters.hyprland.comparator import ConfigChange
+from eidolon.models import Finding, Label, Severity
 from eidolon.report import render_effect_view
 
 f = Finding(

@@ -1,10 +1,15 @@
-import os
-import shutil
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from eidolon.core import get_file_hash, backup_file, resolve_target, handle_edit, handle_undo
+
+from eidolon.core import (
+    backup_file,
+    get_file_hash,
+    handle_edit,
+    handle_undo,
+    resolve_target,
+)
 
 
 def test_get_file_hash(tmp_path):

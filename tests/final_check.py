@@ -9,11 +9,10 @@ from unittest.mock import patch
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from eidolon.adapters.hyprland.parser import parse_config
 from eidolon.adapters.hyprland.checks import run_checks
-from eidolon.adapters.hyprland.monitor_parser import parse_hyprctl_monitors
 from eidolon.adapters.hyprland.comparator import compare_configs
-from eidolon.models import Label
+from eidolon.adapters.hyprland.monitor_parser import parse_hyprctl_monitors
+from eidolon.adapters.hyprland.parser import parse_config
 
 fixture_path = Path(__file__).parent / "fixtures" / "monitor_edp1.txt"
 monitors_info = parse_hyprctl_monitors(fixture_path.read_text())

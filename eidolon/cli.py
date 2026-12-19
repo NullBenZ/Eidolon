@@ -1,13 +1,15 @@
 import argparse
 import json
+import signal
 import subprocess
+import threading
 from pathlib import Path
 
 from . import core
 from .adapters.hyprland import machine, run_checks
 from .adapters.hyprland.comparator import compact
 from .adapters.hyprland.loader import load_config
-from .report import say, show_finding, summary
+from .report import compact_path, configure, say, show_finding, summary, unique
 from .settings import load_settings
 
 
@@ -27,9 +29,9 @@ def analyze(args):
             )
         )
     else:
-        say(f"Root · {cfg.root}")
+        say(f"Root · {compact_path(cfg.root)}")
         summary(cfg, findings)
-        for f in findings:
+        for f in unique(findings):
             if (
                 args.verbose
                 or f.severity != "INFO"
@@ -57,18 +59,32 @@ def arguments(argv):
         "suggest": "Request a visual settings proposal",
         "undo": "Restore the last unused backup",
         "doctor": "Inspect dependencies and compositor IPC",
-        "preview": "Simulate a desktop locally",
+        "preview": "Render an isolated desktop or a labeled simulation",
         "screenshot": "Capture the current desktop explicitly with grim",
     }.items():
-        p = verbs.add_parser(cmd, help=help_text)
+        p = verbs.add_parser(cmd, help=help_text, description=help_text)
+        p.add_argument(
+            "--no-color", action="store_true", help="Disable terminal colors"
+        )
         if cmd == "doctor":
-            p.add_argument("--test-ai", action="store_true")
+            p.add_argument(
+                "--test-ai",
+                action="store_true",
+                help="Explicitly test the configured AI connection",
+            )
+            p.add_argument(
+                "--preview",
+                action="store_true",
+                help="Test rendering in a private compositor",
+            )
         else:
             p.add_argument("path", metavar="OUTPUT" if cmd == "screenshot" else "PATH")
         if cmd in {"analyze", "check", "edit", "suggest", "preview"}:
             p.add_argument("--root", help="Root config that includes PATH")
         if cmd in {"analyze", "check"}:
-            p.add_argument("--json", action="store_true")
+            p.add_argument(
+                "--json", action="store_true", help="Write machine-readable analysis"
+            )
             p.add_argument("-v", "--verbose", action="store_true")
         if cmd == "suggest":
             p.add_argument("request")
@@ -82,23 +98,66 @@ def arguments(argv):
             p.add_argument("--editor", help="Editor command, e.g. 'code --wait'")
             p.add_argument("--show-diff", action="store_true")
             p.add_argument("--debug", action="store_true")
-            p.add_argument("--preview", action="store_true")
+            p.add_argument(
+                "--preview",
+                action=argparse.BooleanOptionalAction,
+                help="Automatically compare visual draft changes",
+            )
             p.add_argument("--ai", action=argparse.BooleanOptionalAction)
         if cmd in {"preview", "suggest", "edit"}:
-            p.add_argument("--wallpaper", "--reference", type=Path)
-            p.add_argument("--backend", choices=["auto", "simulated", "isolated"])
-            p.add_argument("--open", action=argparse.BooleanOptionalAction)
+            p.add_argument(
+                "--wallpaper",
+                "--reference",
+                type=Path,
+                help="Use a local PNG, JPEG or WebP background",
+            )
+            p.add_argument(
+                "--backend",
+                "--preview-backend",
+                choices=["auto", "nested", "simulated", "isolated"],
+                help="Require Hyprland with nested, allow fallback with auto",
+            )
+            p.add_argument(
+                "--open",
+                action=argparse.BooleanOptionalAction,
+                help="Open the local PNG or HTML comparison with xdg-open",
+            )
         if cmd == "preview":
-            p.add_argument("--before")
-            p.add_argument("--output", type=Path)
+            p.add_argument("--before", help="Compare against another configuration")
+            p.add_argument(
+                "--compare",
+                action="store_true",
+                help="Compare to --before or a neutral sample desktop",
+            )
+            p.add_argument(
+                "--output",
+                type=Path,
+                help="New PNG path, also saves individual images and HTML for comparisons",
+            )
     return parser.parse_args(argv)
 
 
 def main(argv=None):
+    def cancel(*_):
+        raise SystemExit(143)
+
+    if threading.current_thread() is not threading.main_thread():
+        return run(argv)
+    previous = signal.signal(signal.SIGTERM, cancel)
+    try:
+        return run(argv)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def run(argv):
     args = arguments(argv)
     cmd = args.command
+    configure(no_color=args.no_color)
     try:
         if cmd in {"check", "analyze"}:
+            if not args.json:
+                configure(load_settings().ui.theme, args.no_color)
             return analyze(args)
         if cmd == "undo":
             return core.handle_undo(args.path)
@@ -113,8 +172,9 @@ def main(argv=None):
                 for k in ("provider", "model", "base_url", "api_key_env", "timeout")
             },
         )
+        configure(settings.ui.theme, args.no_color)
         if cmd == "doctor":
-            return core.handle_doctor(args.test_ai, settings)
+            return core.handle_doctor(args.test_ai, settings, args.preview)
         if args.backend:
             settings.preview.backend = args.backend
         if args.open is not None:
@@ -124,13 +184,24 @@ def main(argv=None):
 
             cfg = load_config(args.path, args.root)
             prior = load_config(args.before) if args.before else None
+            if args.compare and not prior:
+                from .adapters.hyprland import parse_config
+
+                prior = parse_config("")
+            outputs = machine.monitors()
             display(
                 cfg,
                 prior,
                 args.output,
                 args.wallpaper,
                 settings.preview,
-                machine.monitors(),
+                outputs,
+                filename=compact_path(args.path),
+                warnings=[
+                    f.evidence
+                    for f in run_checks(cfg, Path(cfg.root).parent, outputs)
+                    if f.severity == "ERROR" and f.title == "monitor"
+                ],
             )
             return
         return core.handle_edit(

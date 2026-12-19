@@ -4,19 +4,13 @@ Tests for eidolon/ai.py — all mocked, no real API calls.
 
 import json
 import os
-import pytest
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from eidolon.ai import (
     GemmaProvider,
-    EffectsReply,
-    EffectItem,
     changes_to_ai_items,
     load_dotenv,
-    _is_contradiction,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

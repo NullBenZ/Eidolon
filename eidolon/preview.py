@@ -1,14 +1,15 @@
-"""Bounded simulation, local presentation and explicit live capture."""
+"""Select a bounded backend, present its results, or explicitly capture live."""
 
 import os
-import shutil
 import subprocess
-import sys
 import tempfile
+import time
 from pathlib import Path
 
-from PIL import Image, ImageDraw, PngImagePlugin
+from PIL import Image, ImageChops, ImageDraw, PngImagePlugin
 
+from . import nested, viewer, visual
+from .adapters.hyprland.comparator import compare_configs
 from .adapters.hyprland.geometry import AUTO, SPECIAL, mode, scale_value, screen
 from .report import say
 from .scene import desktop, font, wallpaper
@@ -34,7 +35,7 @@ def screens(config, monitors):
                 if target and target.active_mode
                 else "1600x900"
             )
-            say(f"Simulating automatic mode as {res}")
+
         scale = "1" if m.scale == "auto" else m.scale
         pos = m.position
         if pos in AUTO and mode(res) and scale_value(scale):
@@ -52,21 +53,37 @@ def screens(config, monitors):
                 )
             pos = f"{round(x)}x{round(y)}"
         item = screen(m.name, res, pos, scale)
-        if not item or not 0.05 <= item.scale <= 16:
+        if (
+            not item
+            or not 0.5 <= item.scale <= 4
+            or max(item.w, item.h) > 3840
+            or item.w * item.h > 5200000
+            or item.width * item.height > 8500000
+            or (mode(res)[2] or 0) > 1000
+        ):
             raise ValueError(
-                f"Cannot simulate monitor at {m.file}:{m.line_number}. Check mode, position and scale."
+                f"Invalid or excessive dimensions (max 3840 per side, 5.2 MP, scale 0.5–4) for monitor at {m.file}:{m.line_number}. Check mode, position and scale."
             )
+        item.transform = visual.transform(m)
         result.append(item)
     if not outputs:
         active = next((m.active_mode for m in monitors or [] if m.active_mode), None)
         res = active.resolution if active else "1600x900"
-        result = [screen("sample", res, "0x0", "1")]
-        say(f"No explicit mode. Using {res} at scale 1.")
+        sample = screen("sample", res, "0x0", "1")
+        if (
+            not sample
+            or max(sample.w, sample.h) > 3840
+            or sample.w * sample.h > 5200000
+        ):
+            raise ValueError("Choose a monitor mode up to 5.2 MP")
+        result = [sample]
+
     return result
 
 
-def render(config, monitors, background):
-    layout = screens(config, monitors)
+def render(config, monitors, background, layout=None):
+    if layout is None:
+        layout = screens(config, monitors)
     if not layout:
         im = Image.new("RGB", (800, 450), "black")
         ImageDraw.Draw(im).text(
@@ -93,67 +110,285 @@ def render(config, monitors, background):
     return image
 
 
-def save(im, path, overwrite=False):
+def changes(cfg, prior):
+    """Separate static changes from effects a screenshot cannot show."""
+    old = prior.effective if prior else {}
+    keys = {
+        k
+        for k in visual.NESTED | visual.UNSUPPORTED
+        if cfg.effective.get(k) != old.get(k)
+    }
+    unsupported = keys & visual.UNSUPPORTED
+    keys -= unsupported
+
+    def outputs(c):
+        return {m.name: m for m in c.monitors if not m.overridden} if c else {}
+
+    left, right = outputs(prior), outputs(cfg)
+    for name in left.keys() | right.keys():
+        a, b = left.get(name), right.get(name)
+        if visual.transform(a) != visual.transform(b):
+            keys.add("orientation")
+        if not a or not b:
+            keys.add("resolution")
+            if (a or b).scale not in ("1", "1.0"):
+                keys.add("scale")
+            continue
+        if a.scale != b.scale and (
+            not scale_value(a.scale) or scale_value(a.scale) != scale_value(b.scale)
+        ):
+            keys.add("scale")
+        if a.resolution != b.resolution:
+            if a.resolution.partition("@")[0] != b.resolution.partition("@")[0]:
+                keys.add("resolution")
+            if a.resolution.partition("@")[2] != b.resolution.partition("@")[2]:
+                unsupported.add("refresh rate (static image)")
+        if a.position != b.position:
+            (keys if len(right) > 1 else unsupported).add("position")
+        if a.extras != b.extras and not (visual.transform(a) or visual.transform(b)):
+            unsupported.add("monitor extras")
+    if visual.rules(cfg) != visual.rules(prior):
+        keys.add("window rules")
+    if prior:
+        for change in compare_configs(prior, cfg, []):
+            if change.category.startswith("Windowrule") and "window rules" in keys:
+                continue
+            if change.item_id not in visual.NESTED and change.category not in {
+                "Variable",
+                "Source",
+                "Monitor",
+            }:
+                unsupported.add(
+                    change.item_id
+                    if change.category in {"General", "Decoration", "Master", "Dwindle"}
+                    else change.category
+                )
+    return keys, unsupported
+
+
+def save(im, path, label):
     meta = PngImagePlugin.PngInfo()
-    meta.add_text("Description", "Eidolon desktop simulation")
-    with path.open("wb" if overwrite else "xb") as f:
+    meta.add_text("Description", "Eidolon · " + label)
+    with exclusive(path) as f:
         im.save(f, "PNG", pnginfo=meta)
 
 
-def display(cfg, prior, output, reference, options, monitors, overwrite=False):
-    say(
-        "Simulated desktop · approximate tiling and effects. No desktop capture.",
-        "bold cyan",
-    )
+def exclusive(path):
+    return os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb")
+
+
+def comparison(before, after, label):
+    w, h = max(before.width, after.width), max(before.height, after.height)
+    pair = Image.new("RGB", (2 * w + 12, h + 44), "#10141e")
+    for i, (title, im) in enumerate([("Before", before), ("After", after)]):
+        x = i * (w + 12)
+        ImageDraw.Draw(pair).text(
+            (x + 14, 9), title + "   /   " + label, font=font(17), fill="#d3dbee"
+        )
+        pair.paste(im, (x + (w - im.width) // 2, 44 + (h - im.height) // 2))
+    return pair
+
+
+def background_image(reference):
+    if not reference:
+        return wallpaper()
+    try:
+        with Image.open(
+            Path(reference).expanduser(), formats=["PNG", "JPEG", "WEBP"]
+        ) as im:
+            if im.width * im.height > 16000000:
+                raise ValueError("Wallpaper exceeds 16 megapixels")
+            return im.convert("RGB")
+    except Image.DecompressionBombError:
+        raise ValueError("Wallpaper too large") from None
+
+
+def generate(configs, layouts, monitors, background, options, keys):
     if options.backend == "isolated":
-        say("Isolated compositor unavailable. Using local simulation.", "yellow")
-    if reference:
+        say(
+            "Legacy isolated option uses simulation. Choose nested for genuine rendering.",
+            "yellow",
+        )
+    if options.backend in {"auto", "nested"}:
         try:
-            with Image.open(reference, formats=["PNG", "JPEG", "WEBP"]) as im:
-                if im.width * im.height > 32000000:
-                    raise ValueError("Wallpaper exceeds 32 megapixels")
-                background = im.convert("RGB")
-        except Image.DecompressionBombError:
-            raise ValueError("Wallpaper too large") from None
+            deadline = time.monotonic() + options.timeout
+            images = []
+            for cfg, layout in zip(configs, layouts):
+                images.append(
+                    nested.render(
+                        cfg.effective,
+                        layout,
+                        background,
+                        max(0.01, deadline - time.monotonic()),
+                        visual.rules(cfg),
+                        fullscreen="decoration.fullscreen_opacity" in keys,
+                    )
+                )
+            return images, "COMPOSITOR RENDERED"
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.SubprocessError,
+            ImportError,
+        ) as exc:
+            if options.backend == "nested":
+                raise ValueError(
+                    f"UNAVAILABLE · {exc}. Run eidolon doctor --preview."
+                ) from exc
+            say(f"Nested unavailable · {exc}. Using simulation.", "yellow")
+    return [
+        render(c, monitors, background, layout) for c, layout in zip(configs, layouts)
+    ], "SIMULATED"
+
+
+def display(
+    cfg, prior, output, reference, options, monitors, *, filename=None, warnings=()
+):
+    started = time.monotonic()
+    keys, skipped = changes(cfg, prior)
+    if not keys:
+        raise ValueError(
+            "UNAVAILABLE · No renderable visual changes. " + ", ".join(sorted(skipped))
+        )
+    if output is not None:
+        output = output.expanduser().absolute()
+        if output.suffix.lower() != ".png" or output.exists() or output.is_symlink():
+            raise ValueError("Choose an unused .png output path")
+    configs = [prior, cfg] if prior else [cfg]
+    layouts = [screens(c, monitors) for c in configs]
+    background = background_image(reference or options.wallpaper)
+    images, label = generate(configs, layouts, monitors, background, options, keys)
+    if label == "COMPOSITOR RENDERED" and "decoration.fullscreen_opacity" in keys:
+        skipped.update(
+            keys
+            - {"decoration.fullscreen_opacity", "resolution", "scale", "orientation"}
+        )
+    for key in keys:
+        if key.startswith(("master.", "dwindle.")) and not any(
+            c.effective.get("general.layout", "dwindle") == key.split(".")[0]
+            for c in configs
+        ):
+            skipped.add(key)
+        if key.endswith("_border") and all(
+            c.effective.get("general.border_size") == "0" for c in configs
+        ):
+            skipped.add(key)
+        for prefix in ("decoration.blur.", "decoration.shadow."):
+            if (
+                key.startswith(prefix)
+                and not key.endswith(".enabled")
+                and all(
+                    c.effective.get(prefix + "enabled", "true").lower()
+                    in {"0", "false", "off", "no"}
+                    for c in configs
+                )
+            ):
+                skipped.add(key)
+    if label == "SIMULATED":
+        skipped.update(
+            keys - visual.SIMULATED - {"resolution", "scale", "position", "orientation"}
+        )
+        for c in configs:
+            for key in keys & c.effective.keys() & visual.NESTED:
+                try:
+                    visual.literal(key, c.effective[key])
+                except ValueError:
+                    skipped.add(key)
+    if (
+        prior
+        and images[0].size == images[1].size
+        and not ImageChops.difference(*images).getbbox()
+    ):
+        skipped.update(keys)
+        say("No visible pixel difference in this scene.", "yellow")
+    notes = [
+        label
+        + (
+            " · PARTIAL"
+            if skipped and keys - skipped
+            else " · UNAVAILABLE effect"
+            if skipped
+            else ""
+        )
+    ]
+    if keys - skipped:
+        notes.append("Rendered · " + ", ".join(sorted(keys - skipped)))
+    if skipped:
+        notes.append("Not demonstrated · " + ", ".join(sorted(skipped)))
+    if any(
+        m.resolution in SPECIAL or m.scale == "auto"
+        for c in configs
+        for m in c.monitors
+        if not m.overridden
+    ):
+        notes.append(
+            "Automatic modes use the active or sample size. Auto scale uses 1×."
+        )
+    if any(c.monitors for c in configs):
+        notes.append("Virtual modes do not verify physical display support.")
+    for text in notes:
+        say(text)
+    if prior:
+        for key in sorted(keys & visual.NESTED):
+            notes.append(
+                f"{key}   {prior.effective.get(key, 'default')[:120]} → {cfg.effective.get(key, 'default')[:120]}"
+            )
     else:
-        background = wallpaper()
-    after = render(cfg, monitors, background)
-    before = render(prior, monitors, background) if prior else None
-    if output is None:
-        output = Path(tempfile.mkdtemp(prefix="eidolon-")) / "simulation.png"
-    output = output.expanduser().absolute()
-    if output.suffix.lower() != ".png":
-        raise ValueError("Choose a .png output path")
-    images = {output: after}
-    if before is not None:
-        w, h = max(before.width, after.width), max(before.height, after.height)
-        pair = Image.new("RGB", (2 * w + 12, h + 44), "#10141e")
-        for i, (label, im) in enumerate([("before", before), ("after", after)]):
-            images[output.with_name(output.stem + "-" + label + ".png")] = im
-            x = i * (w + 12)
-            ImageDraw.Draw(pair).text(
-                (x + 14, 9),
-                label.upper() + "   /   SIMULATION",
-                font=font(17),
-                fill="#d3dbee",
+        for text in warnings:
+            say(text, "warning")
+    notes.extend(warnings)
+    for layout, title in zip(layouts, ["Before", "After"] if prior else ["After"]):
+        notes.append(
+            title
+            + "   "
+            + "   ".join(
+                f"{s.w}×{s.h} at {s.scale:g}× · {s.width:g}×{s.height:g} logical"
+                for s in layout
             )
-            pair.paste(im, (x + (w - im.width) // 2, 44 + (h - im.height) // 2))
-        images[output] = pair
-    for path in images:
-        if path.is_symlink() or path.exists() and not overwrite:
+        )
+    default = output is None
+    if default:
+        output = Path(tempfile.mkdtemp(prefix="eidolon-")) / (
+            "comparison.png" if prior else "after.png"
+        )
+    files = {output: images[-1]}
+    view = output
+    if prior:
+        a, b = [
+            output.with_name(("" if default else output.stem + "-") + part + ".png")
+            for part in ("before", "after")
+        ]
+        view = output.with_suffix(".html")
+        files = {a: images[0], b: images[1], output: comparison(*images, label)}
+    for path in {*files, view}:
+        if path.exists() or path.is_symlink():
             raise ValueError(f"Choose an unused output path. {path} exists.")
-    for path, im in images.items():
-        save(im, path, overwrite)
-        say(path)
-    if sys.stdout.isatty() and os.getenv("KITTY_WINDOW_ID") and shutil.which("kitten"):
-        try:
-            subprocess.run(
-                ["kitten", "icat", "--stdin=no", str(output)], timeout=10, check=True
+    for path, im in files.items():
+        save(im, path, label)
+    if prior:
+        with exclusive(view) as f:
+            f.write(
+                viewer.page(
+                    a,
+                    b,
+                    output,
+                    str(filename or cfg.root),
+                    "\n".join(notes),
+                    options.comparison,
+                ).encode()
             )
-        except (OSError, subprocess.SubprocessError):
-            say("Inline preview unavailable. Open the PNG above.")
-    if options.open_image:
-        subprocess.run(["xdg-open", str(output)], timeout=15, check=True)
+    say(f"{output} · {time.monotonic() - started:.2f}s", "dim")
+    if prior:
+        say(view, "dim")
+    else:
+        say(notes[-1], "dim")
+    inline = None
+    if options.display in {"auto", "inline"}:
+        inline = viewer.thumbnails(output, (a, b) if prior else None)
+    if options.open_image or options.display == "viewer":
+        viewer.open_viewer(view)
+    return view, inline
 
 
 def screenshot(output: Path):
@@ -169,4 +404,4 @@ def screenshot(output: Path):
             im.verify()
         capture.chmod(0o600)
         os.link(capture, output)
-    say(f"Live screenshot saved to {output}")
+    say(f"LIVE CAPTURE saved to {output}")

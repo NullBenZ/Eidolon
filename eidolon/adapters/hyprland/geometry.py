@@ -44,14 +44,15 @@ class Screen:
     x: int
     y: int
     scale: float
+    transform: int = 0
 
     @property
     def width(self):
-        return self.w / self.scale
+        return (self.h if self.transform%2 else self.w) / self.scale
 
     @property
     def height(self):
-        return self.h / self.scale
+        return (self.w if self.transform%2 else self.h) / self.scale
 
 
 def screen(name, res, pos, scale):

@@ -1,11 +1,10 @@
-import pytest
-from rich.console import Console
 from eidolon.adapters.hyprland.comparator import ConfigChange
 from eidolon.models import Finding, Label, Severity
-from eidolon.report import render_effect_view, _parse_monitor_state
+from eidolon.report import _parse_monitor_state, render_effect_view
+
 
 def _run_preview_test(changes, capsys):
-    console = Console(width=80)
+
     render_effect_view(changes)
     captured = capsys.readouterr()
     return captured.out

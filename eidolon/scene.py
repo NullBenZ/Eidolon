@@ -6,8 +6,6 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from .adapters.hyprland.values import gradient, number
-
 INK = "#d4d9e8"
 MUTED = "#8490a6"
 TEAL = "#82dac8"
@@ -30,6 +28,7 @@ def font(size):
     return ImageFont.load_default(size)
 
 
+@lru_cache(maxsize=1)
 def wallpaper():
     """A mountain landscape drawn once at a fixed aspect ratio."""
     rng = random.Random(18)
@@ -71,6 +70,8 @@ def wallpaper():
 
 
 def paint_border(size, value, default):
+    from .adapters.hyprland.values import gradient
+
     colors, degrees = gradient(value) or ([default], 0)
     if len(colors) == 1:
         return Image.new("RGBA", size, colors[0])
@@ -200,6 +201,8 @@ def app(size, kind, unit):
 
 
 def gaps(value, unit, limit):
+    from .adapters.hyprland.values import number
+
     parts = [number(x) for x in value.split()]
     if not 1 <= len(parts) <= 4 or None in parts:
         return [0] * 4
@@ -210,6 +213,8 @@ def gaps(value, unit, limit):
 
 
 def desktop(size, unit, settings, background):
+    from .adapters.hyprland.values import gradient, number
+
     w, h = size
     canvas = ImageOps.fit(background, size)
     if min(size) < 48:
@@ -253,6 +258,12 @@ def desktop(size, unit, settings, background):
         )
         state = "inactive" if kind else "active"
         alpha = scalar(f"decoration.{state}_opacity", 1, 1)
+        if kind == 1:
+            alpha *= 0.84
+        if kind and enabled("decoration.dim_inactive", "false"):
+            content_dim = 1 - scalar("decoration.dim_strength", 0.5, 1)
+        else:
+            content_dim = 1
         mask = Image.new("L", (width, height))
         ImageDraw.Draw(mask).rounded_rectangle(
             (0, 0, width - 1, height - 1), radius, fill=255
@@ -298,6 +309,8 @@ def desktop(size, unit, settings, background):
                 )
                 backdrop = backdrop.filter(ImageFilter.GaussianBlur(r * unit))
             content = Image.blend(backdrop, content, alpha)
+        if content_dim < 1:
+            content = content.point(lambda p, dim=content_dim: p * dim)
         inner_mask = Image.new("L", inner)
         ImageDraw.Draw(inner_mask).rounded_rectangle(
             (0, 0, inner[0] - 1, inner[1] - 1), max(0, radius - border), fill=255

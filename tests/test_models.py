@@ -1,5 +1,5 @@
-import pytest
-from eidolon.models import Finding, Report, Label, Severity
+from eidolon.models import Finding, Label, Report, Severity
+
 
 def test_finding_creation():
     finding = Finding(

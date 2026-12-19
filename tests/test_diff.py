@@ -1,5 +1,5 @@
-import pytest
 from eidolon.diff import compute_diff
+
 
 def test_compute_diff():
     original = "line1\nline2\nline3\n"

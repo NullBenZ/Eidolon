@@ -1,0 +1,114 @@
+"""Positive list shared by preview classification and safe Lua serialization."""
+
+import re
+
+from .adapters.hyprland.values import BOOL, COLORS, GAPS, OPACITY, gradient, number
+
+BOOLEANS = {
+    "decoration.blur.enabled",
+    "decoration.shadow.enabled",
+    "decoration.dim_inactive",
+    "decoration.blur.ignore_opacity",
+}
+RANGES = {
+    "general.border_size": (0, 32, int),
+    "decoration.rounding": (0, 128, int),
+    "decoration.rounding_power": (1, 10, float),
+    "decoration.shadow.range": (0, 64, int),
+    "decoration.shadow.render_power": (1, 4, int),
+    "decoration.blur.size": (1, 32, int),
+    "decoration.blur.passes": (1, 5, int),
+    "decoration.dim_strength": (0, 1, float),
+    "master.mfact": (0.1, 0.9, float),
+    "dwindle.force_split": (0, 2, int),
+    **{key: (0, 1, float) for key in OPACITY},
+}
+ENUMS = {
+    "general.layout": {"dwindle", "master", "scrolling", "monocle"},
+    "master.orientation": {"left", "right", "top", "bottom", "center"},
+}
+SPACING = GAPS - {"general.gaps_workspaces"}
+NESTED = BOOLEANS | COLORS | SPACING | RANGES.keys() | ENUMS.keys()
+SIMULATED = NESTED - {
+    "decoration.fullscreen_opacity",
+    "decoration.rounding_power",
+    "decoration.shadow.render_power",
+    "dwindle.force_split",
+    "decoration.blur.ignore_opacity",
+}
+UNSUPPORTED = {"general.gaps_workspaces"}
+
+
+def literal(key, value):
+    if key in BOOLEANS and value.lower() in BOOL:
+        return "true" if value.lower() in {"true", "yes", "on", "1"} else "false"
+    if key in RANGES:
+        lo, hi, kind = RANGES[key]
+        n = number(value)
+        if n is not None and lo <= n <= hi and (kind is float or n.is_integer()):
+            return str(kind(n))
+    if key in SPACING:
+        values = value.split()
+        if 1 <= len(values) <= 4 and all(
+            re.fullmatch("[0-9]{1,3}", s) and int(s) <= 120 for s in values
+        ):
+            return (
+                "{" + ",".join(str(int(v)) for v in values) + "}"
+                if len(values) > 1
+                else str(int(values[0]))
+            )
+    if key in ENUMS and value in ENUMS[key]:
+        return '"' + value + '"'
+    if key in COLORS and (parsed := gradient(value)):
+        colors, angle = parsed
+        items = ['"rgba(' + c[1:] + ')"' for c in colors]
+        if len(items) == 1:
+            return items[0]
+        if key.endswith("_border") and 0 <= angle <= 360 and float(angle).is_integer():
+            return "{colors={" + ",".join(items) + "},angle=" + str(int(angle)) + "}"
+    raise ValueError(f"Unsupported or unsafe preview value for {key}")
+
+
+def config(settings, screen, window_rules=()):
+    # Only registry keys and canonical literals reach Lua. No source fragments.
+    lines = [
+        f'hl.monitor({{output="",mode="{screen.w:d}x{screen.h:d}",position="0x0",transform={screen.transform:d},scale={float(screen.scale)}}})',
+        "hl.config({animations={enabled=false},xwayland={enabled=false},misc={disable_watchdog_warning=true,disable_hyprland_logo=true,disable_splash_rendering=true},dwindle={force_split=2}})",
+    ]
+    for key in sorted(NESTED & settings.keys()):
+        expr = literal(key, settings[key])
+        for part in reversed(key.split(".")):
+            expr = "{" + part + "=" + expr + "}"
+        lines.append("hl.config(" + expr + ")")
+    lines.extend(rule for value in window_rules if (rule := window_rule(value)))
+    return "\n".join(lines)
+
+
+def window_rule(value):
+    # A deliberately tiny subset. No user-supplied regex or dispatch options.
+    match = re.fullmatch(
+        r"match:title\s+(Workspace|Terminal|Files)\s*,\s*(rounding|border_size)\s+([0-9]{1,2})",
+        value,
+    )
+    if match:
+        title, key, n = match.groups()
+        if key == "rounding" or int(n) <= 32:
+            return f'hl.window_rule({{match={{title="^{title}$"}},{key}={int(n)}}})'
+
+
+def rules(cfg):
+    return (
+        [
+            s.effective
+            for s in cfg.settings
+            if s.setting == "windowrule" and window_rule(s.effective)
+        ]
+        if cfg
+        else []
+    )
+
+
+def transform(m):
+    if m and (match := re.fullmatch(r"transform[,=]([0-7])", ",".join(m.extras))):
+        return int(match[1])
+    return 0

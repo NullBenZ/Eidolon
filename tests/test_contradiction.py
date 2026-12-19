@@ -5,6 +5,7 @@
 
 from eidolon.ai import _is_contradiction
 
+
 def test_contradiction_check():
     from eidolon.models import Finding, Label, Severity
     

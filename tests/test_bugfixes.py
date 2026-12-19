@@ -1,11 +1,12 @@
-import pytest
 from pathlib import Path
 from unittest.mock import patch
-from eidolon.adapters.hyprland.parser import parse_config
+
 from eidolon.adapters.hyprland.checks import run_checks
-from eidolon.adapters.hyprland.monitor_parser import parse_hyprctl_monitors
 from eidolon.adapters.hyprland.comparator import compare_configs
+from eidolon.adapters.hyprland.monitor_parser import parse_hyprctl_monitors
+from eidolon.adapters.hyprland.parser import parse_config
 from eidolon.models import Label
+
 
 def test_monitor_check_fails_correctly(tmp_path):
     fixture_path = Path(__file__).parent / "fixtures" / "monitor_edp1.txt"

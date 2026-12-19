@@ -9,8 +9,8 @@ def test_unrecognized_bind_is_unknown():
     assert config.unknowns[0].content == "bind = Super+T, exec, firefoxx"
     
 def test_comparator_unknowns():
-    from eidolon.adapters.hyprland.parser import parse_config
     from eidolon.adapters.hyprland.comparator import compare_configs
+    from eidolon.adapters.hyprland.parser import parse_config
     
     old_c = parse_config("bind = Super+T, exec, firefoxx")
     new_c = parse_config("bind = Super+T, exec, firefox")

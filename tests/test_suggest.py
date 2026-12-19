@@ -1,17 +1,14 @@
 """Tests for the 'eidolon suggest' command."""
 
-import pytest
 import json
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
+from eidolon.ai import GemmaProvider
 from eidolon.core import (
-    handle_suggest,
-    _filter_suggested_lines,
     _apply_suggestion_to_content,
+    _filter_suggested_lines,
+    handle_suggest,
 )
-from eidolon.ai import GemmaProvider, SuggestionReply
-
 
 # ---------------------------------------------------------------------------
 # Unit tests for the safety filter
