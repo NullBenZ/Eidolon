@@ -1,9 +1,11 @@
 """Resolve source files without executing them. A draft substitutes one real path."""
 
 import glob
+import re
 from itertools import islice
 from pathlib import Path
 
+from eidolon.paths import config_home
 from eidolon.storage import digest, read_config
 
 from .models import HyprlandConfig, SourceDirective
@@ -18,7 +20,11 @@ class Loader:
         self.cfg = self.parser.config
         self.cfg.root = str(root)
         self.stack = []
-        self.required = set()
+        self.required = {}
+        self.parser.search = [
+            str(root.parent / "?.lua"),
+            str(root.parent / "?/init.lua"),
+        ]
         self.count = 0
         self.size = 0
 
@@ -27,13 +33,39 @@ class Loader:
             item.problem = "Unresolved or empty include"
             return
         try:
-            if item.setting == "require":
-                base = self.root.parent / item.path.replace(".", "/")
-                paths = [
-                    p
-                    for p in (base.with_suffix(".lua"), base / "init.lua")
-                    if p.is_file()
-                ][:1]
+            if item.setting in {"require", "dofile", "loadfile"}:
+                if item.setting == "require":
+                    if not re.fullmatch(r"[\w-]+(?:[./][\w-]+)*", item.path):
+                        item.reason = "Unsupported Lua module pattern"
+                        return
+                    if len(item.path) > 1024 or any(
+                        p.count("?") > 4 or len(p) > 4096 for p in self.parser.search
+                    ):
+                        item.reason = "Lua module path expansion limit"
+                        return
+                    names = [
+                        p.replace("?", item.path.replace(".", "/"))
+                        for p in self.parser.search
+                    ]
+                else:
+                    names = [item.path]
+                allowed = [self.root.parent.resolve(), self.root.resolve().parent]
+                if self.root.is_relative_to(config_home()):
+                    allowed.append(config_home().resolve())
+                paths = []
+                for name in names[:32]:
+                    path = Path(item.file).parent / Path(name)
+                    if path.suffix != ".lua" or not any(
+                        path.resolve().is_relative_to(d) for d in allowed
+                    ):
+                        item.reason = "Lua module outside configuration tree or unsupported extension"
+                        continue
+                    if path.is_file():
+                        paths = [path]
+                        item.reason = ""
+                        break
+                if item.reason:
+                    return
             else:
                 pattern = Path(item.path).expanduser()
                 if not pattern.is_absolute():
@@ -51,12 +83,22 @@ class Loader:
                 item.targets.append(str(path))
                 self.cfg.graph[item.file].append(str(path))
                 real = path.resolve(strict=True)
+                if item.setting == "loadfile":
+                    item.reason = "loadfile reference only, chunk was not run"
+                    continue
+                if item.setting == "source" and path.suffix == ".lua":
+                    item.reason = "Mixed configuration languages are unsupported"
+                    continue
                 if real in self.stack:
                     item.problem = f"Circular include through {path}"
                 elif item.setting != "require" or real not in self.required:
                     if item.setting == "require":
-                        self.required.add(real)
+                        self.required[real] = str(path)
                     self.visit(path)
+                else:
+                    self.parser.modules[str(path)] = self.parser.modules.get(
+                        self.required[real]
+                    )
         except (OSError, RuntimeError, UnicodeError) as exc:
             item.problem = f"Cannot read include ({type(exc).__name__})"
 
@@ -98,7 +140,12 @@ def load_config(
         filename = "hyprland.lua" if path.suffix == ".lua" else "hyprland.conf"
         candidates = [p / filename for p in path.parents if (p / filename).is_file()][
             :4
-        ] + [path]
+        ]
+        if path.is_relative_to(config_home()):
+            sibling = config_home() / "hypr" / filename
+            if sibling.is_file():
+                candidates.append(sibling)
+        candidates.append(path)
     for candidate in dict.fromkeys(candidates):
         loader = Loader(candidate, overlays)
         try:

@@ -46,7 +46,7 @@ def identity(pid):
         return sockets[0], controls[0]
 
 
-def main(width, height, scale, transform):
+def main(width, height, scale, transform, device):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (32 << 20, 32 << 20))
     RUN.mkdir(mode=0o700)
@@ -57,9 +57,10 @@ def main(width, height, scale, transform):
         children.append(p)
         return p
 
-    host = launch(
-        ["/host/host", width, height], env=dict(os.environ, LD_LIBRARY_PATH="/host")
-    )
+    argv = ["/host/host", width, height]
+    if Path("/host/eidolon-build.json").is_file():
+        argv.append(device)
+    host = launch(argv, env=dict(os.environ, LD_LIBRARY_PATH="/host"))
     wait((RUN / "parent").is_socket, children)
     verify(RUN / "parent", host.pid)
     hypr = launch(
@@ -93,7 +94,7 @@ def main(width, height, scale, transform):
     if errors:
         raise RuntimeError("Generated config rejected: " + errors[0][:220])
     clients = launch(
-        ["python", "-I", "/input/_clients.py"], env=env, stdin=subprocess.PIPE
+        ["python3", "-I", "/input/_clients.py"], env=env, stdin=subprocess.PIPE
     )
     wait(lambda: "eidolon" in str(query("layers")), children)
 

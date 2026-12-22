@@ -18,6 +18,8 @@ class ConfigChange:
     meaning: str | None = None
     fix: str | None = None
     location: str = ""
+    impact: str = ""
+    affected: tuple[str, ...] = ()
 
 
 def group(config: HyprlandConfig):
@@ -54,6 +56,15 @@ def group(config: HyprlandConfig):
         elif s.category == "Source":
             key = "includes"
             state = s.setting + " " + s.effective
+        if s.reason:
+            state += " · unresolved · " + s.reason
+            if s.category != "Unknown":
+                state += " · " + s.raw_line
+            callback = s.data.get("callback")
+            if callback:
+                state += " · " + callback["source"]
+        if s.overridden and s.category != "Keybind":
+            state += " (overridden)"
         groups[s.category, key].append((state, s))
     return groups
 
@@ -84,15 +95,16 @@ def compare_configs(
             return [state for state, _ in items]
 
         if states(left) == states(right):
-            if category == "Unknown" or [s.value for _, s in left] == [
-                s.value for _, s in right
-            ]:
-                continue
             # Same effective value but a different dependency, e.g. replacing $gap with a literal.
             if [s.dependencies for _, s in left] == [s.dependencies for _, s in right]:
                 continue
-            left = [(s.value + " → " + state, s) for state, s in left]
-            right = [(s.value + " → " + state, s) for state, s in right]
+
+            def dependencies(items):
+                return [
+                    (", ".join(s.dependencies) + " → " + state, s) for state, s in items
+                ]
+
+            left, right = dependencies(left), dependencies(right)
         # Omit shared prefix/suffix for long lists of repeated directives.
         if category != "Keybind":
             while left and right and left[-1][0] == right[-1][0]:
@@ -109,10 +121,27 @@ def compare_configs(
                 for _, s in right
                 for f in indexed[s.file, s.line_number]
                 if f.title == (s.setting or "Unknown syntax")
+                and f.ordinal in (None, s.ordinal)
             )
         )
         if not fs and category == "Unknown":
             fs = [unknown(item)]
+        impact = "behavior"
+        if category == "Unknown" or any(
+            s.reason or s.unresolved or s.problem for _, s in left + right
+        ):
+            impact = "unresolved"
+        elif any(f.severity == "ERROR" for f in fs):
+            impact = "risk"
+        elif key in old_c.effective and old_c.effective.get(key) == new_c.effective.get(
+            key
+        ):
+            impact = "effective value unchanged"
+        elif category == "Monitor" or key in VISUAL:
+            impact = "visual"
+        affected = tuple(
+            dict.fromkeys(f"{s.file}:{s.line_number}" for _, s in right + left)
+        )
         changes.append(
             ConfigChange(
                 category,
@@ -121,8 +150,64 @@ def compare_configs(
                 "\n".join(states(right)) if right else None,
                 fs,
                 location=f"{item.file}:{item.line_number}",
+                impact=impact,
+                affected=affected,
             )
         )
+
+    # Reordering between different keys can change binding and rule priority.
+    def order(c):
+        return [
+            s.setting + " " + s.effective
+            for s in c.settings
+            if s.category
+            in {
+                "Keybind",
+                "Windowrule",
+                "Windowrulev2",
+                "Layerrule",
+                "Workspacerule",
+                "Workspace",
+            }
+        ]
+
+    old_order, new_order = order(old_c), order(new_c)
+    if (
+        old_order != new_order
+        and Counter(old_order) == Counter(new_order)
+        and not changes
+    ):
+        i = next(i for i, (a, b) in enumerate(zip(old_order, new_order)) if a != b)
+        changes.append(
+            ConfigChange(
+                "Order",
+                "binding or rule priority",
+                old_order[i],
+                new_order[i],
+                [],
+                location=new_c.root,
+                impact="behavior",
+            )
+        )
+    if not changes and new_c.source_text != old_c.source_text:
+        for file in old_c.source_text.keys() | new_c.source_text.keys():
+            if old_c.source_text.get(file) == new_c.source_text.get(file):
+                continue
+            if file.endswith(".lua") or any(
+                s.file == file and (s.reason or s.category == "Unknown")
+                for s in old_c.settings + new_c.settings
+            ):
+                changes.append(
+                    ConfigChange(
+                        "Unknown",
+                        "unresolved source change",
+                        None,
+                        "Inspect raw diff",
+                        [],
+                        location=file,
+                        impact="unresolved",
+                    )
+                )
     return changes
 
 

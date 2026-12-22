@@ -112,6 +112,8 @@ def alternatives(old, new, path, data, findings, monitors):
             or s.dependencies
             or s.unresolved
             or s.problem
+            or s.reason
+            or s.derived
             or s.scope
             or not s.setting
             or Path(s.file).resolve() != path

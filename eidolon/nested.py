@@ -3,37 +3,29 @@
 import io
 import os
 import signal
-import stat
 import subprocess
-import sys
 import tempfile
+import time
 from pathlib import Path
 
 from PIL import Image
 
+from . import gpu, native
+from .paths import sessions
 from .visual import config
-
-HOST = Path(sys.prefix) / "libexec/eidolon"
-DEVICE = Path("/dev/dri/renderD128")
 
 
 def missing():
-    for name in ("bwrap", "Hyprland", "hyprctl", "grim", "python"):
+    for name in ("bwrap", "Hyprland", "hyprctl", "grim", "python3"):
         if not os.access("/usr/bin/" + name, os.X_OK):
             return f"Install {name} in /usr/bin for nested rendering"
-    if not os.access(HOST / "host", os.X_OK):
-        return "Build the private wlroots host with tools/build-host.sh"
-    if not DEVICE.is_char_device() or not os.access(DEVICE, os.R_OK | os.W_OK):
-        return "No accessible GPU render node at /dev/dri/renderD128"
-    dev = DEVICE.stat()
-    if not stat.S_ISCHR(dev.st_mode) or (
-        os.major(dev.st_rdev),
-        os.minor(dev.st_rdev),
-    ) != (226, 128):
-        return "Refusing unexpected GPU device"
+    if not os.access(native.host() / "host", os.X_OK):
+        return "Build the private wlroots host with eidolon setup native"
 
 
-def command(folder, screen):
+def command(folder, screen, device, folder_host=None):
+    device = gpu.validate(device)
+    folder_host = folder_host or native.host()
     # A fresh /dev, network, PID namespace and runtime directory. Never mount
     # /run, the user's home, session bus, seat, input devices or KMS nodes.
     cmd = [
@@ -45,12 +37,6 @@ def command(folder, screen):
         "/usr",
         "/usr",
         "--symlink",
-        "usr/lib",
-        "/lib64",
-        "--symlink",
-        "usr/lib",
-        "/lib",
-        "--symlink",
         "usr/bin",
         "/bin",
         "--proc",
@@ -58,8 +44,8 @@ def command(folder, screen):
         "--dev",
         "/dev",
         "--dev-bind",
-        str(DEVICE),
-        str(DEVICE),
+        str(device),
+        str(device),
         "--tmpfs",
         "/tmp",
         "--dir",
@@ -70,9 +56,12 @@ def command(folder, screen):
         str(folder),
         "/input",
         "--ro-bind",
-        str(HOST),
+        str(folder_host),
         "/host",
     ]
+    for name in ("/lib", "/lib64"):
+        if Path(name).is_dir():
+            cmd.extend(["--ro-bind", name, name])
     for path in (
         "/sys/devices",
         "/sys/dev/char",
@@ -80,7 +69,8 @@ def command(folder, screen):
         "/sys/bus/pci",
         "/etc/fonts",
     ):
-        cmd.extend(["--ro-bind", path, path])
+        if Path(path).is_dir():
+            cmd.extend(["--ro-bind", path, path])
     for k, v in {
         "PATH": "/usr/bin",
         "HOME": "/home",
@@ -93,13 +83,14 @@ def command(folder, screen):
         cmd.extend(["--setenv", k, v])
     return [
         *cmd,
-        "python",
+        "python3",
         "-I",
         "/input/_sandbox.py",
         str(screen.w),
         str(screen.h),
         str(screen.scale),
         str(screen.transform),
+        str(device),
     ]
 
 
@@ -133,7 +124,16 @@ def execute(cmd, timeout):
         return output
 
 
-def render(settings, layout, background, timeout, window_rules=(), fullscreen=False):
+def render(
+    settings,
+    layout,
+    background,
+    timeout,
+    window_rules=(),
+    fullscreen=False,
+    gpu_path="",
+    selected=None,
+):
     if problem := missing():
         raise RuntimeError(problem)
     if len(layout) != 1:
@@ -141,7 +141,7 @@ def render(settings, layout, background, timeout, window_rules=(), fullscreen=Fa
     screen = layout[0]
     if screen.width < 640 or screen.height < 360:
         raise ValueError("Need a logical workspace of at least 640x360")
-    with tempfile.TemporaryDirectory(prefix="eidolon-scene-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="eidolon-scene-", dir=sessions()) as tmp:
         folder = Path(tmp)
         for name in ("_sandbox.py", "_clients.py", "scene.py"):
             (folder / name).write_bytes(Path(__file__).with_name(name).read_bytes())
@@ -149,10 +149,30 @@ def render(settings, layout, background, timeout, window_rules=(), fullscreen=Fa
             (folder / "fullscreen").touch()
         (folder / "config.lua").write_text(config(settings, screen, window_rules))
         background.save(folder / "wall.png")
-        data = execute(command(folder, screen), timeout)
+        errors = []
+        deadline = time.monotonic() + timeout
+        installed = native.host()
+        devices = gpu.candidates(gpu_path)[:8]
+        for i, device in enumerate(devices):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("GPU probe deadline exceeded")
+            try:
+                data = execute(
+                    command(folder, screen, device, installed),
+                    remaining / min(2, len(devices) - i),
+                )
+                break
+            except (RuntimeError, TimeoutError) as exc:
+                errors.append(f"{device} · {exc}")
+        else:
+            raise RuntimeError("; ".join(errors))
+
         with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
             if im.size != (
                 (screen.h, screen.w) if screen.transform % 2 else (screen.w, screen.h)
             ):
                 raise ValueError(f"Unexpected capture dimensions {im.size}")
+            if selected is not None and not selected:
+                selected.append(device)
             return im.convert("RGB")

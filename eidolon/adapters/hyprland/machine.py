@@ -50,3 +50,57 @@ def monitors() -> list[MonitorInfo] | None:
         return result
     except (AttributeError, ValueError, KeyError, TypeError):
         return None
+
+
+def pid():
+    """Identify only the active instance belonging to this session."""
+    import os
+
+    sig = os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+    if not sig:
+        return None
+    instances = query("instances")
+    if isinstance(instances, list):
+        for entry in instances:
+            if (
+                isinstance(entry, dict)
+                and entry.get("instance") == sig
+                and isinstance(entry.get("pid"), int)
+            ):
+                return entry["pid"]
+
+
+def watched(candidates):
+    """Linux inotify provides a hint only. Never infer a root from file order."""
+    import os
+    from pathlib import Path
+
+    active = pid()
+    if not active:
+        return None
+    proc = Path("/proc") / str(active)
+    found = set()
+    try:
+        if (
+            proc.stat().st_uid != os.getuid()
+            or (proc / "comm").read_text().strip() != "Hyprland"
+        ):
+            return None
+        hints = {}
+        for candidate in candidates:
+            info = candidate.stat()
+            dev = os.major(info.st_dev) << 20 | os.minor(info.st_dev)
+            hints[f"ino:{info.st_ino:x} sdev:{dev:x} "] = candidate
+        for desc in (proc / "fd").iterdir():
+            try:
+                if str(desc.readlink()) != "anon_inode:inotify":
+                    continue
+                with (proc / "fdinfo" / desc.name).open() as stream:
+                    data = stream.read(1 << 20)
+                found.update(path for key, path in hints.items() if key in data)
+            except OSError:
+                continue
+    except OSError:
+        return None
+    if len(found) == 1:
+        return found.pop()

@@ -4,6 +4,14 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <time.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <wlr/version.h>
+#if WLR_VERSION_MAJOR != 0 || WLR_VERSION_MINOR != 20
+#error "Eidolon requires wlroots 0.20 headers"
+#endif
 #include <wlr/render/gles2.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_seat.h>
@@ -33,15 +41,28 @@ static void created(struct wl_listener *listener, void *data) {
   wl_signal_add(&top->events.destroy, &on_destroy);
 }
 int main(int argc, char **argv) {
-  if (argc != 3)
+  if (wlr_version_get_major() != 0 || wlr_version_get_minor() != 20) {
+    fprintf(stderr, "wlroots ABI mismatch\n");
+    return 1;
+  }
+  if (argc == 2 && !strcmp(argv[1], "--check")) {
+    printf("wlroots 0.20.%d\n", wlr_version_get_micro());
+    return 0;
+  }
+  if (argc != 4)
     return 1;
   width = atoi(argv[1]);
   height = atoi(argv[2]);
   if (width < 320 || height < 240 || width > 4096 || height > 4096)
     return 1;
   struct wl_display *d = wl_display_create();
-  struct wlr_renderer *r = wlr_gles2_renderer_create_with_drm_fd(
-      open("/dev/dri/renderD128", O_RDWR));
+  int fd = open(argv[3], O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st) || !S_ISCHR(st.st_mode) ||
+      major(st.st_rdev) != 226 || minor(st.st_rdev) < 128 ||
+      minor(st.st_rdev) >= 192)
+    return 1;
+  struct wlr_renderer *r = wlr_gles2_renderer_create_with_drm_fd(fd);
   if (!r || !wlr_renderer_init_wl_display(r, d))
     return 1;
   wlr_compositor_create(d, 6, r);

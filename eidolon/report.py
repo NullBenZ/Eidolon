@@ -167,6 +167,10 @@ def render_effect_view(changes, overall_summary=None, *, fresh=None, compact=Tru
         if not compact:
             say("")
         say(f"{compact_path(c.location)}  {title} · {c.item_id}", "heading")
+        if c.impact:
+            say(c.impact, "warning" if c.impact in {"unresolved", "risk"} else "muted")
+        if len(c.affected) > 1:
+            say("Affected · " + ", ".join(map(compact_path, c.affected[:12])), "muted")
         if c.before_state is not None:
             say("BEFORE   " + state(c.before_state), "before")
         if c.after_state is not None:

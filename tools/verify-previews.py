@@ -58,4 +58,6 @@ def verify(folder):
 
 
 if __name__ == "__main__":
-    verify(Path(tempfile.mkdtemp(prefix="eidolon-examples-")))
+    with tempfile.TemporaryDirectory(prefix="eidolon-examples-") as tmp:
+        verify(Path(tmp))
+    print(f"{len(CASES)} genuine nested preview pairs passed")

@@ -1,1 +1,4 @@
 include tools/build-host.sh tools/verify-previews.py docs/gaps-out.png
+include install.sh
+include tools/verify-install.py IMPLEMENTATION_STATUS.md
+recursive-include tests/fixtures *.txt *.conf

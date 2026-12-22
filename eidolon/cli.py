@@ -2,11 +2,13 @@ import argparse
 import json
 import signal
 import subprocess
+import tempfile
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 
-from . import core
-from .adapters.hyprland import machine, run_checks
+from . import capabilities, core, gpu, native
+from .adapters.hyprland import machine, run_checks, schema
 from .adapters.hyprland.comparator import compact
 from .adapters.hyprland.loader import load_config
 from .report import compact_path, configure, say, show_finding, summary, unique
@@ -15,6 +17,7 @@ from .settings import load_settings
 
 def analyze(args):
     cfg = load_config(args.path, args.root)
+    schema.attach(cfg, *schema.current())
     findings = list(compact(run_checks(cfg, Path(cfg.root).parent, machine.monitors())))
     if args.json:
         print(
@@ -23,6 +26,13 @@ def analyze(args):
                     "root": cfg.root,
                     "files": list(cfg.files),
                     "includes": cfg.graph,
+                    "effective": cfg.effective,
+                    "locations": cfg.locations,
+                    "hyprland_version": cfg.schema_version or None,
+                    "schema_reference": cfg.schema_reference,
+                    "options": {
+                        k: cfg.options[k] for k in cfg.effective if k in cfg.options
+                    },
                     "settings": [s.model_dump() for s in cfg.settings],
                     "findings": [f.model_dump() for f in findings],
                 }
@@ -58,6 +68,8 @@ def arguments(argv):
         "edit": "Review a temporary draft",
         "suggest": "Request a visual settings proposal",
         "undo": "Restore the last unused backup",
+        "setup": "Check dependencies or build the isolated host",
+        "coverage": "Measure parsing and validation by category",
         "doctor": "Inspect dependencies and compositor IPC",
         "preview": "Render an isolated desktop or a labeled simulation",
         "screenshot": "Capture the current desktop explicitly with grim",
@@ -66,7 +78,23 @@ def arguments(argv):
         p.add_argument(
             "--no-color", action="store_true", help="Disable terminal colors"
         )
-        if cmd == "doctor":
+        if cmd == "setup":
+            p.add_argument("component", nargs="?", choices=["native"])
+            group = p.add_mutually_exclusive_group()
+            for option in ("check", "rebuild", "clean"):
+                group.add_argument("--" + option, action="store_true")
+            p.add_argument(
+                "--arch-bundle",
+                action="store_true",
+                help="Download pinned signed Arch x86_64 packages for a private build",
+            )
+        elif cmd == "doctor":
+            p.add_argument("--json", action="store_true")
+            p.add_argument(
+                "--gpu",
+                action="store_true",
+                help="Test up to eight render nodes with real isolated captures",
+            )
             p.add_argument(
                 "--test-ai",
                 action="store_true",
@@ -77,11 +105,25 @@ def arguments(argv):
                 action="store_true",
                 help="Test rendering in a private compositor",
             )
+        elif cmd in {"check", "coverage", "analyze", "preview", "edit"}:
+            p.add_argument(
+                "path",
+                nargs="?",
+                metavar="PATH",
+                help="Uses a single unambiguous XDG root if omitted",
+            )
         else:
             p.add_argument("path", metavar="OUTPUT" if cmd == "screenshot" else "PATH")
-        if cmd in {"analyze", "check", "edit", "suggest", "preview"}:
+        if cmd in {"coverage", "analyze", "check", "edit", "suggest", "preview"}:
             p.add_argument("--root", help="Root config that includes PATH")
-        if cmd in {"analyze", "check"}:
+        if cmd == "coverage":
+            p.add_argument("--details", action="store_true")
+            p.add_argument(
+                "--live",
+                action="store_true",
+                help="Compare read-only IPC keys and option values",
+            )
+        if cmd in {"coverage", "analyze", "check"}:
             p.add_argument(
                 "--json", action="store_true", help="Write machine-readable analysis"
             )
@@ -105,6 +147,11 @@ def arguments(argv):
             )
             p.add_argument("--ai", action=argparse.BooleanOptionalAction)
         if cmd in {"preview", "suggest", "edit"}:
+            p.add_argument(
+                "--gpu",
+                metavar="RENDER_NODE",
+                help="Require this DRM render node for nested previews",
+            )
             p.add_argument(
                 "--wallpaper",
                 "--reference",
@@ -155,6 +202,23 @@ def run(argv):
     cmd = args.command
     configure(no_color=args.no_color)
     try:
+        if cmd == "setup":
+            if not args.component:
+                if args.rebuild or args.clean or args.arch_bundle:
+                    raise ValueError("Specify setup native for build options")
+                return core.handle_doctor(settings=load_settings())
+            say(
+                native.clean()
+                if args.clean
+                else native.build(args.arch_bundle, args.rebuild, args.check)
+            )
+            return 0
+        if hasattr(args, "path") and not args.path:
+            args.path = args.root or str(capabilities.root())
+        if cmd == "coverage":
+            from .coverage import report
+
+            return report(args)
         if cmd in {"check", "analyze"}:
             if not args.json:
                 configure(load_settings().ui.theme, args.no_color)
@@ -174,7 +238,13 @@ def run(argv):
         )
         configure(settings.ui.theme, args.no_color)
         if cmd == "doctor":
-            return core.handle_doctor(args.test_ai, settings, args.preview)
+            return core.handle_doctor(
+                args.test_ai, settings, args.preview, args.gpu, args.json
+            )
+        if args.gpu is not None:
+            settings.preview.gpu = str(gpu.validate(args.gpu))
+        if settings.preview.gpu:
+            gpu.validate(settings.preview.gpu)
         if args.backend:
             settings.preview.backend = args.backend
         if args.open is not None:
@@ -189,21 +259,38 @@ def run(argv):
 
                 prior = parse_config("")
             outputs = machine.monitors()
-            display(
-                cfg,
-                prior,
-                args.output,
-                args.wallpaper,
-                settings.preview,
-                outputs,
-                filename=compact_path(args.path),
-                warnings=[
-                    f.evidence
-                    for f in run_checks(cfg, Path(cfg.root).parent, outputs)
-                    if f.severity == "ERROR" and f.title == "monitor"
-                ],
-            )
-            return
+            with ExitStack() as stack:
+                output = args.output
+                options = settings.preview
+                if not (
+                    output
+                    or options.keep_images
+                    or options.open_image
+                    or options.display == "viewer"
+                ):
+                    from .paths import sessions
+
+                    temp = stack.enter_context(
+                        tempfile.TemporaryDirectory(dir=sessions())
+                    )
+                    output = Path(temp) / "preview.png"
+                display(
+                    cfg,
+                    prior,
+                    output,
+                    args.wallpaper,
+                    options,
+                    outputs,
+                    filename=compact_path(args.path),
+                    warnings=[
+                        f.evidence
+                        for f in run_checks(cfg, Path(cfg.root).parent, outputs)
+                        if f.severity == "ERROR" and f.title == "monitor"
+                    ],
+                )
+            if output and not args.output:
+                say("Temporary images removed · use --output PATH.png to save", "dim")
+            return 0
         return core.handle_edit(
             args.path,
             root=args.root,

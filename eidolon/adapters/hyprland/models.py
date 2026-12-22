@@ -25,6 +25,13 @@ class Directive(BaseModel):
     scope: str = ""
     overridden: bool = False
     problem: str = ""
+    reason: str = ""
+    start_byte: int | None = None
+    end_byte: int | None = None
+    end_line: int | None = None
+    ordinal: int = 0
+    data: dict = {}
+    derived: bool = False
 
 
 class MonitorDirective(Directive):
@@ -46,7 +53,7 @@ class BindDirective(Directive):
 
     @property
     def signature(self) -> str:
-        mods = " ".join(sorted(self.mods.lower().split()))
+        mods = normalize_mods(self.mods)
         return (self.submap + "/" if self.submap else "") + f"{mods}:{self.key.lower()}"
 
 
@@ -77,3 +84,21 @@ class HyprlandConfig(BaseModel):
     files: dict[str, tuple[str, str]] = {}
     graph: dict[str, list[str]] = {}
     effective: dict[str, str] = {}
+    locations: dict[str, str] = {}
+    inactive: list[tuple[str, int, str]] = []
+    source_text: dict[str, str] = {}
+    schema_version: str = ""
+    schema_reference: str = ""
+    options: dict = {}
+
+
+def normalize_mods(mods):
+    names = {"mod4": "super", "win": "super", "control": "ctrl", "mod1": "alt"}
+    return " ".join(
+        sorted(
+            {
+                names.get(s, s)
+                for s in mods.lower().replace("+", " ").replace("_", " ").split()
+            }
+        )
+    )

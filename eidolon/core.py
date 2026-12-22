@@ -11,7 +11,7 @@ from pathlib import Path
 from rich.prompt import Confirm, Prompt
 
 from . import ai, report, storage
-from .adapters.hyprland import machine, run_checks
+from .adapters.hyprland import machine, run_checks, schema
 from .adapters.hyprland.comparator import (
     compare_configs,
     introduced,
@@ -20,6 +20,7 @@ from .adapters.hyprland.comparator import (
 from .adapters.hyprland.loader import load_config, snapshot
 from .diff import compute_diff
 from .fixes import alternatives
+from .paths import sessions
 from .proposals import _apply_suggestion_to_content, _filter_suggested_lines, allowed
 from .report import compact_path, render_effect_view, say, show_finding, summary, unique
 from .settings import Settings
@@ -363,7 +364,7 @@ def handle_edit(
         if not proposals:
             return 1
         content = _apply_suggestion_to_content(content, proposals)
-    with tempfile.TemporaryDirectory(prefix="eidolon-") as temp:
+    with tempfile.TemporaryDirectory(prefix="eidolon-", dir=sessions()) as temp:
         draft = Path(temp) / ("draft" + link.suffix)
         draft.write_bytes(content.encode())
         while True:
@@ -385,12 +386,19 @@ def handle_edit(
             monitors = machine.monitors()
             if debug:
                 say(f"Root {old.root} · {len(monitors or [])} runtime outputs")
+            schema.attach(old, *schema.current())
+            new.options = old.options
+            new.schema_version = old.schema_version
             before = run_checks(old, path.parent, monitors)
             findings = run_checks(new, path.parent, monitors)
             changes = compare_configs(old, new, findings)
             fresh = [*introduced(before, findings), *safety_changes(old, new)]
             summary(new, findings, changes, fresh)
-            if show_diff or not changes:
+            if (
+                show_diff
+                or not changes
+                or any(c.impact == "unresolved" for c in changes)
+            ):
                 say(compute_diff(original.decode(), data.decode(), str(link), "draft"))
             if not no_ai and settings.ai.enabled and request is None:
                 _explain(ai.get_provider(settings.ai), changes, cache)
@@ -465,105 +473,9 @@ def handle_undo(target_path):
     say(f"Restored from {latest}")
 
 
-def handle_doctor(test_ai=False, settings=None, test_preview=False):
-    import importlib.util
-    import platform
+def handle_doctor(
+    test_ai=False, settings=None, test_preview=False, test_gpu=False, as_json=False
+):
+    from .capabilities import doctor
 
-    from . import nested, viewer
-    from .adapters.hyprland import parse_config
-
-    settings = settings or Settings()
-    say("System", "heading")
-    say(
-        f"{platform.system()} {platform.release()} · {os.getenv('XDG_SESSION_TYPE', 'session unknown')}"
-    )
-    version = machine.query("version")
-    outputs = machine.monitors()
-    say("Hyprland · " + (shutil.which("Hyprland") or "unavailable"))
-    say(
-        "IPC · "
-        + (
-            "available · " + str(version.get("version", "unknown"))
-            if isinstance(version, dict)
-            else "unavailable"
-        )
-    )
-    say(
-        "Monitors · "
-        + (
-            ", ".join(
-                m.name
-                + " "
-                + (m.active_mode.resolution if m.active_mode else "inactive")
-                for m in outputs or []
-            )
-            or "unavailable"
-        )
-    )
-    base = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "hypr"
-    for name, fmt in [("hyprland.lua", "Lua"), ("hyprland.conf", "Hyprlang")]:
-        if (base / name).is_file():
-            say(f"Config candidate · {compact_path(base / name)} ({fmt})")
-    say("Editor", "heading")
-    editor = editor_command(settings.editor.command)
-    say(f"{editor[0]} · " + ("available" if shutil.which(editor[0]) else "unavailable"))
-    say("Preview", "heading")
-    say(
-        "Simulation · "
-        + ("Pillow installed" if importlib.util.find_spec("PIL") else "unavailable")
-    )
-    for cmd in ["grim", "kitten", "xdg-open", "bwrap"]:
-        say(f"{cmd} · " + ("installed" if shutil.which(cmd) else "unavailable"))
-    say(
-        "Kitty graphics · "
-        + ("detected, not tested" if viewer.kitty() else "unavailable on this terminal")
-    )
-    say(
-        "Offline viewer · "
-        + (
-            "available"
-            if Path(viewer.__file__).with_name("viewer.html").is_file()
-            else "unavailable"
-        )
-    )
-    problem = nested.missing()
-    if problem:
-        say("Nested unavailable · " + problem, "warning")
-    elif test_preview:
-        from .preview import display
-
-        try:
-            with tempfile.TemporaryDirectory() as temp:
-                display(
-                    parse_config("monitor=,1280x800,0x0,1"),
-                    None,
-                    Path(temp) / "probe.png",
-                    None,
-                    settings.preview.model_copy(
-                        update={
-                            "backend": "nested",
-                            "display": "text",
-                            "open_image": False,
-                            "wallpaper": "",
-                        }
-                    ),
-                    [],
-                )
-            say("Nested · successfully tested", "success")
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-            problem = str(exc)
-            say(problem, "warning")
-    else:
-        say("Nested · host installed, not tested. Use doctor --preview.")
-    say("AI", "heading")
-    say(f"{settings.ai.provider} · {'enabled' if settings.ai.enabled else 'disabled'}")
-    say("Model · " + (settings.ai.model or "not configured"))
-    say(
-        "Credentials · "
-        + ("configured" if os.getenv(settings.ai.api_key_env) else "not configured")
-    )
-    if test_ai:
-        ok, msg = ai.get_provider(settings.ai).test_connection()
-        say(msg)
-        return int(not ok)
-    return int(test_preview and bool(problem))
+    return doctor(settings or Settings(), test_preview, test_gpu, as_json, test_ai)

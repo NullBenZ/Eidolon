@@ -11,6 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, PngImagePlugin
 from . import nested, viewer, visual
 from .adapters.hyprland.comparator import compare_configs
 from .adapters.hyprland.geometry import AUTO, SPECIAL, mode, scale_value, screen
+from .paths import cache
 from .report import say
 from .scene import desktop, font, wallpaper
 
@@ -213,6 +214,7 @@ def generate(configs, layouts, monitors, background, options, keys):
         try:
             deadline = time.monotonic() + options.timeout
             images = []
+            selected = []  # Keep both comparison states on the same verified node.
             for cfg, layout in zip(configs, layouts):
                 images.append(
                     nested.render(
@@ -222,6 +224,8 @@ def generate(configs, layouts, monitors, background, options, keys):
                         max(0.01, deadline - time.monotonic()),
                         visual.rules(cfg),
                         fullscreen="decoration.fullscreen_opacity" in keys,
+                        gpu_path=selected[0] if selected else options.gpu,
+                        selected=selected,
                     )
                 )
             return images, "COMPOSITOR RENDERED"
@@ -349,7 +353,7 @@ def display(
         )
     default = output is None
     if default:
-        output = Path(tempfile.mkdtemp(prefix="eidolon-")) / (
+        output = Path(tempfile.mkdtemp(prefix="eidolon-", dir=cache("previews"))) / (
             "comparison.png" if prior else "after.png"
         )
     files = {output: images[-1]}

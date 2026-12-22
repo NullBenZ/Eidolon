@@ -1,8 +1,10 @@
 """Ordered Hyprlang scanner. Includes are expanded at the point of declaration."""
 
+import os
 import re
 from collections.abc import Callable, Iterator
 
+from .hyprlang import arithmetic, environment, scan
 from .models import (
     BindDirective,
     Directive,
@@ -11,7 +13,9 @@ from .models import (
     MonitorDirective,
     SourceDirective,
     UnknownDirective,
+    normalize_mods,
 )
+from .schema import bundled, installed_types
 
 VARIABLE = re.compile(r"(?<!\\)\$(?:\{([\w-]+)\}|([\w-]+))")
 SECTIONS = {
@@ -41,6 +45,10 @@ SECTIONS = {
     "touchpad",
 }
 REPEAT = {
+    "pragma",
+    "event",
+    "device",
+    "spring",
     "workspace",
     "workspacerule",
     "windowrule",
@@ -109,29 +117,6 @@ def fields(value: str) -> list[str]:
     return [s for s, _ in tokens(value, ",")]
 
 
-def statements(line: str):
-    # Once '=' occurs, braces in shell commands, regexes and variables are data.
-    line = next(tokens(line, "#"))[0]
-    while line:
-        if line.startswith("}"):
-            yield "}", None
-            line = line[1:].strip()
-            continue
-        key, eq, value = line.partition("=")
-        if "{" in key:
-            name, _, rest = line.partition("{")
-            yield name.strip(), "{"
-            line = rest.strip()
-            if line.endswith("}") and "=" in line:
-                inner = line[:-1].strip()
-                yield from statements(inner)
-                yield "}", None
-                return
-        else:
-            yield key.strip(), value.strip() if eq else None
-            return
-
-
 def normalize(key: str) -> str:
     return key.replace(":", ".").lower()
 
@@ -139,12 +124,23 @@ def normalize(key: str) -> str:
 class Parser:
     def __init__(self, include: Callable | None = None):
         self.config = HyprlandConfig()
+        self.sections = SECTIONS | {
+            key.partition(".")[0]
+            for key in bundled()["types"].keys()
+            | bundled(True)["types"].keys()
+            | installed_types().keys()
+        }
         self.include = include
         self.submap = ""
         self.bindings = {}
         self.last = {}
         self.modules = {}
         self.total = 0
+        self.variables = environment()
+        self.origins = {}
+        self.search = []
+        self.lua = None
+        self.span = (None, None, None)
 
     def add(
         self,
@@ -158,17 +154,42 @@ class Parser:
         lua=False,
         deps=(),
         scope="",
+        reason="",
+        span=None,
+        data=None,
+        derived=False,
     ):
         cfg = self.config
         if not lua:
             deps = [m[1] or m[2] for m in VARIABLE.finditer(value)]
-        effective = value if lua else expand_variables(value, cfg.variables)
+        effective = value if lua else expand_variables(value, self.variables)
+        if not lua:
+            try:
+                effective = arithmetic(effective, self.variables, deps)
+            except (ArithmeticError, ValueError):
+                reason = "Unresolved Hyprlang expression"
+            direct = list(dict.fromkeys(deps))
+            deps = list(
+                dict.fromkeys(
+                    [*direct, *(d for k in direct for d in self.origins.get(k, ()))]
+                )
+            )
+            if len(deps) > 512:
+                raise ValueError("Variable dependency limit exceeded")
         unresolved = [] if lua else [m[1] or m[2] for m in VARIABLE.finditer(effective)]
-        self.total += len(effective) + len(raw)
+        self.total += len(effective) + len(raw) + sum(len(d) for d in deps)
         if self.total > 32 * 1024 * 1024 or len(cfg.settings) >= 100000:
             raise ValueError("Configuration expansion limit exceeded")
         key = key if key.startswith("$") else normalize(key)
+        begin, end, last = span or self.span
         common = {
+            "start_byte": begin,
+            "end_byte": end,
+            "end_line": last,
+            "reason": reason,
+            "ordinal": len(cfg.settings),
+            "data": data or {},
+            "derived": derived,
             "file": file,
             "line_number": n,
             "raw_line": raw,
@@ -185,7 +206,8 @@ class Parser:
         item = None
         if key.startswith("$"):
             if not lua:
-                cfg.variables[key[1:]] = effective
+                cfg.variables[key[1:]] = self.variables[key[1:]] = effective
+                self.origins[key[1:]] = deps
             item = Directive(**common, category="Variable")
         elif key == "monitor":
             name, res, pos, scale = (parts + [""] * 4)[:4]
@@ -202,7 +224,16 @@ class Parser:
         elif re.fullmatch("bind[lrmenitdsopaucg]*", key) and key != "binds":
             desc = "d" in key[4:]
             index = 3 if desc else 2
-            if len(parts) > index and "+" not in parts[0] and parts[1] and parts[index]:
+            if (
+                len(parts) > index
+                and (
+                    "+" not in parts[0]
+                    or set(normalize_mods(parts[0]).split())
+                    <= {"super", "ctrl", "alt", "shift", "mod2", "mod3", "mod5"}
+                )
+                and parts[1]
+                and parts[index]
+            ):
                 item = BindDirective(
                     **common,
                     category="Keybind",
@@ -224,7 +255,7 @@ class Parser:
                 command=effective,
             )
             cfg.execs.append(item)
-        elif key in {"source", "require", "dofile"}:
+        elif key == "source" or lua and key in {"require", "dofile", "loadfile"}:
             path = effective
             if len(path) > 1 and path[0] in "'\"" and path[-1] == path[0]:
                 path = path[1:-1]
@@ -232,16 +263,17 @@ class Parser:
                 **common, category="Source", path=path.replace("\\ ", " ")
             )
             cfg.sources.append(item)
-        elif section in REPEAT or (section in SECTIONS and "." in key):
+        elif section in REPEAT or (section in self.sections and "." in key):
             if key == "unbind" and len(parts) == 2:
                 sig = (
                     (self.submap + "/" if self.submap else "")
-                    + " ".join(sorted(parts[0].lower().split()))
+                    + normalize_mods(parts[0])
                     + ":"
                     + parts[1].lower()
                 )
-                for binding in self.bindings.pop(sig, []):
-                    binding.overridden = True
+                for binding in self.bindings.get(sig, []):
+                    if binding.key == parts[1]:
+                        binding.overridden = True
             if key == "submap":
                 self.submap = "" if effective == "reset" else effective
             item = Directive(**common, category=section.capitalize())
@@ -251,7 +283,7 @@ class Parser:
             )
             cfg.unknowns.append(item)
         if (
-            (section in SECTIONS and "." in key and not scope)
+            (section in self.sections and "." in key and not scope)
             or key.startswith("$")
             and not lua
             or key == "monitor"
@@ -260,21 +292,72 @@ class Parser:
             if ident in self.last and not key.startswith("$"):
                 self.last[ident].overridden = True
             self.last[ident] = item
-            cfg.effective[ident] = effective
+            if not reason and not unresolved:
+                cfg.effective[ident] = effective
+                cfg.locations[ident] = f"{file}:{n}"
+            else:
+                cfg.effective.pop(ident, None)
+                cfg.locations.pop(ident, None)
         cfg.settings.append(item)
         if isinstance(item, SourceDirective) and self.include:
             self.include(item)
         return item
 
     def parse(self, content: str, file="<memory>"):
+        self.config.source_text[file] = content
         lines = content.splitlines()
+        offsets = [0]
+        for line in content.splitlines(True):
+            offsets.append(offsets[-1] + len(line.encode()))
+        conditions = []
         if not self.config.settings:
             self.config.raw_lines = lines
         stack = []
         for n, raw in enumerate(lines, 1):
             if len(raw) > MAX_VALUE:
                 raise ValueError(f"Line too long at {file}:{n}")
-            for key, value in statements(raw):
+            self.span = (offsets[n - 1], offsets[n - 1] + len(raw.encode()), n)
+            words = raw.strip().removeprefix("#").split()
+            if raw.lstrip().startswith("#") and words[:1] == ["hyprlang"]:
+                if len(words) == 3 and words[1] == "if":
+                    neg = words[2].startswith("!")
+                    var = words[2].lstrip("!$")
+                    condition = (
+                        bool(os.environ.get(var, self.variables.get(var))) != neg
+                    )
+                    self.add(
+                        file,
+                        n,
+                        raw,
+                        "pragma",
+                        "if " + words[2],
+                        data={"active": condition},
+                    )
+                    conditions.append((condition, n, raw))
+                elif words[1:2] == ["noerror"] and len(words) <= 3:
+                    self.add(file, n, raw, "pragma", " ".join(words[1:]))
+                elif words[1:] == ["endif"] and conditions:
+                    conditions.pop()
+                else:
+                    self.add(
+                        file,
+                        n,
+                        raw,
+                        "",
+                        raw,
+                        problem="Stray endif" if words[1:] == ["endif"] else "",
+                        reason="Unsupported Hyprlang pragma",
+                    )
+                continue
+            if conditions and not all(c[0] for c in conditions):
+                self.config.inactive.append((file, n, raw))
+                continue
+            for key, value, begin, end in scan(raw):
+                self.span = (
+                    offsets[n - 1] + len(raw[:begin].encode()),
+                    offsets[n - 1] + len(raw[:end].rstrip().encode()),
+                    n,
+                )
                 if key == "}" and stack:
                     section, start, _ = stack.pop()
                     if section == "monitorv2":
@@ -309,6 +392,8 @@ class Parser:
                             "\n".join(lines[start - 1 : n]),
                             "monitor",
                             ",".join(values + [f"{k}={v}" for k, v in options.items()]),
+                            derived=True,
+                            span=(offsets[start - 1], self.span[1], n),
                         )
                 elif value == "{" and key and "=" not in raw.partition("{")[0]:
                     if len(stack) >= 64:
@@ -337,8 +422,26 @@ class Parser:
                         value,
                         scope=scope,
                     )
+        for _, n, raw in conditions:
+            self.add(
+                file,
+                n,
+                raw,
+                "",
+                raw,
+                problem="Unclosed hyprlang if",
+                span=(offsets[n - 1], offsets[n - 1] + len(raw.encode()), n),
+            )
         for _, n, raw in stack:
-            self.add(file, n, raw, "", raw, problem="Unclosed section")
+            self.add(
+                file,
+                n,
+                raw,
+                "",
+                raw,
+                problem="Unclosed section",
+                span=(offsets[n - 1], offsets[n - 1] + len(raw.encode()), n),
+            )
 
 
 def parse_config(content: str) -> HyprlandConfig:

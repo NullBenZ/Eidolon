@@ -6,16 +6,43 @@ Eidolon is an offline-first Linux configuration analyzer. Its Hyprland adapter t
 
 ## Install
 
-Arch packages used for local validation include `hyprland`, `hyprlang`, `grim`, `kitty`, `nano`, `python`, `python-pip`, `python-pillow` and `python-ruff`. Analysis also works without Hyprland. Runtime checks use `hyprctl` when available.
+Use Linux with Python 3.10+ and its venv and pip modules. The installer works from a checkout, installs for the current user and never changes shell profiles or system packages.
 
 ```bash
 git clone https://github.com/NullBenZ/Eidolon.git
 cd Eidolon
-python -m venv .venv
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+eidolon doctor
+eidolon check
+```
+
+The export affects the current shell only. Skip it when the directory is already on PATH. Run the following alternatives from the checkout.
+
+| Command | What it installs |
+| --- | --- |
+| `./install.sh minimal` | Static analysis, editing, undo, Pillow simulation and offline comparisons |
+| `./install.sh standard` | Default mode. Adds HTTP client support for optional AI |
+| `./install.sh full` | Standard plus a system-linked native host build and real capture probe |
+| `./install.sh full --arch-bundle` | Full with a signed private wlroots and libliftoff build on Arch x86_64 |
+| `./install.sh dev` | Editable package, AI client, tests, Ruff and build tools |
+
+Use `--dry-run` to check the target without writing or `--non-interactive` for automation. Set `PYTHON` to choose the interpreter. Repeating the installer reuses the managed environment and skips unchanged installations. Installing minimal over standard leaves previously installed optional packages in place. For an independent minimal installation, `pipx install .` is another option. Run `eidolon setup --check` for the dependency inventory. Analysis works without a Hyprland session.
+
+### Upgrades and removal
+
+After updating the sources, repeat the same install command. For a preexisting editable checkout, retain the current environment and run
+
+```bash
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-eidolon doctor
+eidolon setup native --arch-bundle
+eidolon doctor --preview
 ```
+
+Omit `--arch-bundle` with compatible system development files. The old environment's `libexec/eidolon` remains a fallback when no managed build is selected. Its original binary may only work with the device it was compiled for.
+
+Run `eidolon setup native --clean` to remove verified managed builds. It leaves modified and unrelated files, the old environment and cache intact. For pipx use `pipx uninstall eidolon`. For the script, remove only its symlink `~/.local/bin/eidolon` after checking `readlink`, then its marked `${XDG_DATA_HOME:-$HOME/.local/share}/eidolon/venv`. Optional downloads and requested images are under `${XDG_CACHE_HOME:-$HOME/.cache}/eidolon`. Preserve any desired exports before clearing the cache. Settings and adjacent file backups are independent of uninstallation.
 
 ## Everyday commands
 
@@ -46,15 +73,28 @@ Terminal findings include file, line, evidence and a recommendation where availa
 
 ## Configuration coverage
 
-The ordered Hyprlang scanner handles nested sections, comments, quoted values, variable assignment and reassignment, monitor declarations and monitorv2 blocks, binding variants and submaps, startup commands, includes and repeated rules. Includes support relative paths, home expansion, globs, symlinks and circular-include detection. Draft overlays flow through the root configuration.
+```bash
+eidolon coverage ~/.config/hypr/hyprland.lua --live
+eidolon coverage ~/.config/hypr/hyprland.conf --details
+eidolon coverage PATH --json
+eidolon analyze PATH --root ROOT --json
+```
 
-The Lua frontend uses Tree-sitter and reads literal expressions only. It handles static tables, local strings and numbers, direct string concatenation, `hl.config`, `hl.monitor`, `hl.bind`, `hl.animation`, `hl.curve`, `hl.env`, `hl.exec_cmd`, `hl.on` startup callbacks and local `require` modules with literal returned tables. It never evaluates Lua. Dynamic expressions and functions remain unknown syntax.
+When PATH is omitted, analysis, check, preview, coverage and edit search the XDG Hyprland directory. If both default roots exist, a unique Linux inotify watch on a candidate by the active instance can disambiguate them. Without that evidence specify PATH or `--root FILE`. For custom paths and symlinked layouts, specify the root explicitly if automatic discovery cannot reach the file.
 
-Parsed settings retain source location, text, category, value, effective value and variable dependencies. Repeated declarations and effective values are compared across files. Unknown source constructs remain visible.
+Coverage counts records encountered in source order. This includes variables, repeated inclusions, expanded registrations and unsupported statements. Generated monitor summaries and inactive Hyprlang branches are excluded. A module table used as data contributes its uses, without counting every exported scalar as a separate option. Parsed means structurally recognized. Static means resolved within the supported model. Checked counts concrete tests, including rejected values. Partial includes command lookup, monitor, shortcut and rule checks that cover only part of a declaration. Unknown means no applicable validation was established. Individual unknown findings can differ from the unknown record count. A skipped loop or function can produce an unknowable number of additional declarations. Runtime evaluation is disabled.
 
-Checks include monitor mode syntax and available modes, scale and position syntax, display overlap, all-disabled output rules, duplicate bindings, command prefixes and executable lookup, include resolution, unresolved variables, overridden settings, common option types and ranges, colors, animation curves, booleans, workspace arguments and a basic terminal-launch recovery warning.
+`--live` uses read-only IPC to compare effective shortcut multisets by submap, modifier mask, key and release flag. It also compares compatible scalar options. Actions, other flags, defaults, plugin effects and runtime edits can differ. Use `analyze --json` for effective locations, byte spans, dependencies, schema provenance, graph and findings. Its output may contain private configuration values.
 
-The tested Hyprland version exposes over 400 runtime option descriptions. Eidolon uses local descriptions to guide type checks, but validation remains partial. Workspace rules, device sections, window and layer rule expressions, plugins, some dispatchers and special monitor modes can remain unknown. A verified available mode describes the local reported mode list, not future hardware state.
+### Language references
+
+The legacy scanner supports nested and inline categories, assignments, quoted commas, escaped and doubled hashes, repeated directives, scoped rules, device blocks, monitorv2, shortcuts, submaps, reassignment, simple two-operand expressions, conditional pragmas, relative paths, tilde and ordered globs. Only selected path and user environment variables are expanded. Unexpected syntax remains visible. The noerror pragma is recorded without hiding independent diagnostics. Includes and module calls are bounded by depth, visit count and total bytes. Mixed-language and unsupported references remain unresolved.
+
+Lua uses Tree-sitter with a bounded static interpreter. It follows simple scopes, aliases, literals, arithmetic, concatenation, conditions, numeric loops, ipairs, table updates, helper closures, returned tables and functions. Module lookup includes local `?.lua`, `?/init.lua` and statically known package.path entries within allowed configuration trees. Local dofile is analyzed statically. Loadfile records a reference only. Calls to commands, IO, imports of native code, live APIs and dynamic callbacks are never run. Registration of a callback can be known while its behavior remains unknown. Limits include 512 loop iterations, 16 nested helper calls, 60,000 evaluation steps and an 8 MiB tracked data budget. These bounds are safeguards for a syntax analyzer, not a sandbox for running Lua. There is no arbitrary Lua execution mode.
+
+Metadata combines installed stubs and `hyprctl -j descriptions` for the running version. Offline reference data includes [Hyprland 0.54.0 option definitions](https://github.com/hyprwm/Hyprland/blob/v0.54.0/src/config/ConfigDescriptions.hpp) for legacy files and a 0.57.2 snapshot of Lua types, public API signatures and numeric bounds. The latter excludes current setting values. Legacy files keep the legacy reference when analyzed on the newer session. Review [Hyprland's legacy syntax](https://wiki.hypr.land/0.54.0/configuring/binds/), [Lua bindings](https://wiki.hypr.land/configuring/core/binds/) and [module loader](https://github.com/hyprwm/Hyprland/blob/v0.57.2/src/config/lua/ConfigManager.cpp). Hyprland metadata is covered by the [included BSD notice](eidolon/schema/LICENSE-Hyprland.txt).
+
+Semantic review tracks effective values and dependencies, override and unbind state, generated shortcuts, source ordering and unresolved edits. Unknown behavior warrants checking the raw diff. Validation covers known types and bounds, common rule shapes, curves, monitor geometry, display safety, shortcuts and executable lookup. Plugins, arbitrary expressions, full rule evaluation and release-specific APIs remain partial. See [implementation status](IMPLEMENTATION_STATUS.md).
 
 ## Review a draft
 
@@ -110,7 +150,7 @@ eidolon preview "$work/new.conf" --backend nested --compare --open
 eidolon preview "$work/new.conf" --backend simulated --wallpaper /path/to/image.png
 ```
 
-`--before` compares two configurations. `--compare` alone uses a sample baseline. `--output review.png` writes the comparison, `review-before.png`, `review-after.png` and a self-contained `review.html`. A single preview produces one PNG. Without an output path the standalone command prints a private temporary location. Remove those files when finished. Edit sessions remove temporary images and HTML on exit unless `keep_images` is enabled. Use the viewer's Save links to retain individual images or the comparison. Choose unused output names.
+`--before` compares two configurations. `--compare` alone uses a sample baseline. `--output review.png` writes the comparison, `review-before.png`, `review-after.png` and a self-contained `review.html`. A single preview produces one PNG. Without an output path the command removes temporary files after display. Request retention with `--output`, `--open`, viewer mode or `keep_images`. Opened files without an explicit path are kept in the XDG preview cache. Edit sessions remove temporary images and HTML on exit unless `keep_images` is enabled. Use the viewer's Save links to retain individual images or the comparison. Choose unused output names.
 
 | Backend or status | Meaning |
 | --- | --- |
@@ -123,21 +163,31 @@ eidolon preview "$work/new.conf" --backend simulated --wallpaper /path/to/image.
 
 ### Private compositor setup
 
-The optional backend targets Arch Linux with Hyprland 0.57.2, Aquamarine 0.16.0 and an accessible Intel GPU render node. Analysis and simulation require none of the native host build tools. For genuine previews install the following through your distribution if needed.
-
-- Hyprland with `hyprctl`, grim, bubblewrap with user namespaces, Mesa with GLES2, GTK 3 and gtk-layer-shell.
-- The system `/usr/bin/python` needs PyGObject, Cairo and Pillow. Arch package names include `python-gobject`, `python-cairo` and `python-pillow`.
-- Building the private host needs a C compiler, pkgconf, Wayland headers and scanner, wayland-protocols and `wlroots0.20`. The host uses the wlroots 0.20 ABI.
+Build after installation with the commands below. The packaged C source builds independently of the checkout or Python environment. The normal route uses the system's wlroots 0.20 pkg-config module.
 
 ```bash
-source .venv/bin/activate
-tools/build-host.sh
+eidolon setup native --check
+eidolon setup native
+eidolon doctor --gpu
 eidolon doctor --preview
-eidolon preview tests/fixtures/desktop.conf --backend nested
-python tools/verify-previews.py
+eidolon preview tests/fixtures/desktop.conf --backend nested --output sample.png
 ```
 
-The build writes only to the virtual environment's `libexec/eidolon`. For a private build on Arch, extract verified distribution packages for `wlroots0.20` and `libliftoff` to the same temporary directory, then pass its `usr` directory to `tools/build-host.sh`. The script copies those two shared libraries into the environment. Rebuild after replacing the virtual environment or changing the wlroots ABI. The wheel alone does not install a native host. The verification script renders nine synthetic pairs into a new temporary directory and checks for pixel differences.
+The build checks a C compiler (`CC` or cc, gcc, clang), pkg-config, wayland-scanner, stable xdg-shell XML, Wayland server, Pixman, libdrm, EGL, GLESv2 and wlroots. It generates the protocol header, compiles against the selected headers and checks ABI and eager symbol resolution before selecting the result. Other wlroots ABIs are unsupported. Use `--rebuild` to force compilation. Managed versions live under `${XDG_DATA_HOME:-$HOME/.local/share}/eidolon/native`.
+
+On Arch x86_64 without system wlroots development files, use
+
+```bash
+eidolon setup native --arch-bundle --check
+eidolon setup native --arch-bundle
+eidolon setup native --arch-bundle --rebuild
+```
+
+Only explicit bundle setup uses the [Arch Linux Archive](https://archive.archlinux.org/packages/). Pinned packages are wlroots0.20 0.20.2-1 and libliftoff 0.5.0-1. [arch.py](eidolon/arch.py) pins SHA-256 and the corresponding signing fingerprints. Each extraction requires successful gpgv verification with the local pacman keyring and bsdtar. Both library licenses accompany private builds. Only these two libraries are bundled. Other compatible system libraries remain necessary, including libdisplay-info.so.3 for this pin. Use a [matching system build](https://archlinux.org/packages/extra/x86_64/wlroots0.20/) on hosts with newer ABIs. A failed download or checksum is a build failure. For a corrupt cache remove only the named cached archive and signature before retrying. No system library or global loader configuration changes.
+
+The sandbox needs system Hyprland, hyprctl, grim, bubblewrap, GLES2 and DMA-BUF support, and system Python 3 with GTK 3, PyGObject, GtkLayerShell, Cairo and Pillow. The Arch packages detected here include `python-gobject`, `python-cairo`, `python-pillow` and `gtk-layer-shell`. The normal user must already have permission to use a render node and unprivileged namespaces.
+
+`doctor --gpu` tests up to eight render nodes. Selection uses verified DRM character-device identity, sysfs, access, active compositor file descriptors and boot GPU information. Every genuine capture verifies real rendering. A comparison reuses the same selected node after rechecking access. For a specific node use `eidolon preview PATH --gpu /dev/dri/renderD129 --backend nested` or set `preview.gpu` to an available canonical node. This example is illustrative. The host never uses a primary card for display control. Devices are selected by capability, without vendor-specific guarantees. The current native backend has no verified software-only path.
 
 Each state runs in a fresh bubblewrap mount, PID and network namespace. A small Wayland host supplies one surface and DMA-BUF feedback. Hyprland connects only to that host. Eidolon exposes the GPU render node, system libraries, fonts and read-only device metadata. It supplies private home, temporary and runtime directories. No host Wayland socket, D-Bus session, input devices, DRM card nodes, user profiles or startup scripts are mounted. The supervisor verifies socket peer credentials, checks the virtual output and configuration, waits for three mapped windows with stable placement and focus, and runs grim against the child display. Timeouts terminate the dedicated process group. The PID namespace contains descendants. A render node still shares GPU resources and drivers with the system.
 
@@ -157,7 +207,7 @@ Kitty uses `kitten icat` after a terminal and protocol check. Wide terminals sho
 
 ### Troubleshooting
 
-`doctor` checks installed tools and read-only session information. `doctor --preview` also attempts one isolated screenshot. If the probe fails, check bubblewrap user namespace support, `/dev/dri/renderD128`, the system Python bindings and the native host build. Do not grant access to DRM card devices or the active desktop socket. Use `--backend simulated` when the required isolation or GPU access is unavailable.
+`doctor` checks installed tools and read-only session information. `doctor --preview` also attempts one isolated screenshot. If the probe fails, check bubblewrap user namespace support, `eidolon doctor --gpu`, the system Python bindings and the native host build. Do not grant access to DRM card devices or the active desktop socket. Use `--backend simulated` when the required isolation or GPU access is unavailable.
 
 On the tested machine standalone Hyprland without a Wayland host failed with `CBackend::create() failed!`. Headless Sway advertised xdg_wm_base v5 and Weston advertised wl_compositor v5. Aquamarine requested v6 of those interfaces. The dedicated host provides both v6 interfaces without exposing a live compositor. See the upstream [Hyprland backend setup](https://github.com/hyprwm/Hyprland/blob/v0.57.2/src/Compositor.cpp), [Aquamarine startup](https://github.com/hyprwm/aquamarine/blob/v0.16.0/src/backend/Backend.cpp) and [Kitty icat reference](https://sw.kovidgoyal.net/kitty/kittens/icat/).
 
@@ -179,6 +229,7 @@ command = ""
 
 [preview]
 enabled = true
+gpu = "" # automatic render-node selection
 backend = "auto"
 display = "auto" # auto, inline, viewer or text
 comparison = "slider" # slider, side, before or after
@@ -221,6 +272,10 @@ python -m pip install -e '.[dev]'
 python -m pytest -q
 ruff check
 python -m build
+python tools/verify-install.py
+# Optional real GPU tests on a prepared Arch x86_64 machine
+python tools/verify-install.py --arch-bundle
+python tools/verify-previews.py
 ```
 
 Hyprland parsing lives in `eidolon/adapters/hyprland`. File transactions are in `eidolon/storage.py`, AI providers in `eidolon/ai.py`, CLI flows in `eidolon/core.py` and `eidolon/cli.py`, and image generation in `eidolon/scene.py` and `eidolon/preview.py`.

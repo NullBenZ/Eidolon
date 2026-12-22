@@ -2,8 +2,9 @@
 
 import math
 import re
-from functools import lru_cache
 from pathlib import Path
+
+from .schema import bundled, installed_types
 
 BOOL = {"true", "false", "yes", "no", "on", "off", "1", "0"}
 GAPS = {"general.gaps_in", "general.gaps_out", "general.gaps_workspaces"}
@@ -96,28 +97,45 @@ def gradient(value):
         return colors, angle
 
 
-@lru_cache
-def installed_types():
-    path = Path("/usr/share/hypr/stubs/hl.meta.lua")
-    try:
-        return dict(
-            re.findall(
-                r"^---@field \['([\w.-]+)'\] (\S+)", path.read_text(), re.MULTILINE
-            )
-        )
-    except (OSError, UnicodeError):
-        return {}
-
-
-def validate(key: str, value: str) -> str | None:
+def validate(key: str, value: str, options=None) -> str | None:
     """None means unchecked, empty string means this specific type/range check passed."""
-    kind = installed_types().get(key, "")
+    if options is None:
+        kind = installed_types().get(key) or bundled()["types"].get(key, "")
+    else:
+        option = options.get(key, {})
+        kind = option.get("type") or ""
+        if value in option.get("allowed", {}):
+            return ""
+        numeric = number(value)
+        if numeric is not None:
+            lo, hi = option.get("minimum"), option.get("maximum")
+            if (
+                isinstance(lo, (int, float))
+                and numeric < lo
+                or isinstance(hi, (int, float))
+                and numeric > hi
+            ):
+                return f"Outside declared range {lo} to {hi}"
+    if kind == "HL.Vec2Like":
+        parts = value.replace(",", " ").split()
+        return (
+            ""
+            if len(parts) == 2 and all(number(v) is not None for v in parts)
+            else "Expected two coordinates"
+        )
+    if kind == "integer|HL.CssGap":
+        key = "general.gaps_in"
     if key in GAPS:
         if not 1 <= len(value.split()) <= 4 or not all(
             re.fullmatch(r"-?\d{1,8}", v) for v in value.split()
         ):
             return "Expected one to four integer gaps"
-    elif key in COLORS:
+    elif (
+        key in COLORS
+        or kind == "color"
+        or kind == "string|HL.Gradient"
+        or key.endswith(".background_color")
+    ):
         if not gradient(value):
             return "Expected rgb(RRGGBB), rgba(RRGGBBAA) or a border gradient"
     elif key in OPACITY or key == "master.mfact":
@@ -159,6 +177,8 @@ def validate(key: str, value: str) -> str | None:
             "boolean" in kind and value in BOOL
         ):
             return "Expected an integer"
+    elif kind == "string":
+        return ""
     else:
         return None
     return ""

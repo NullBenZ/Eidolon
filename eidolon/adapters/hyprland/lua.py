@@ -1,10 +1,28 @@
 """Tree-sitter frontend. Interpret only literal data, never run a Lua VM."""
 
+from collections import ChainMap
+from pathlib import Path
+
 import tree_sitter_lua
 from tree_sitter import Language
 from tree_sitter import Parser as TreeParser
 
-from .parser import MAX_VALUE, Parser
+from .lua_values import (
+    Budget,
+    Dynamic,
+    Function,
+    Limit,
+    Symbol,
+    Table,
+    Unknown,
+    binary,
+    known,
+    numeric,
+    scalar,
+    string,
+    truth,
+)
+from .parser import Parser
 
 LANGUAGE = Language(tree_sitter_lua.language())
 
@@ -30,245 +48,472 @@ def table(node):
         yield text(key).strip("'\"") if key else "", value, f
 
 
-def parse_lua(parser: Parser, data: bytes, file: str):
-    tree = TreeParser(LANGUAGE).parse(data)
-    env = {}
-    exports = {}
-    deps = []
+class Return(Exception):
+    pass
 
-    def literal(node):
-        t = node.type
-        s = text(node)
-        if t == "string" and s.startswith(("'", '"')) and "\\" not in s:
-            return s[1:-1]
-        if t in {"true", "false", "number"}:
-            return s
-        if (
-            t == "unary_expression"
-            and s.startswith("-")
-            and children(node)[0].type == "number"
-        ):
-            return s
-        if t in {"identifier", "dot_index_expression"} and s in env:
-            deps.append(s)
-            return env[s]
-        if t == "binary_expression" and node.child(1).type == "..":
-            a, b = children(node)
-            value = literal(a) + literal(b)
-            if len(value) <= MAX_VALUE:
-                return value
-        raise ValueError
 
-    def add(node, key="", value=None, problem=""):
+def field(node, name):
+    return node.child_by_field_name(name)
+
+
+class Engine:
+    def __init__(self, parser):
+        self.p = parser
+        self.budget = Budget()
+        self.globals = {
+            k: Symbol(k)
+            for k in (
+                "hl",
+                "require",
+                "dofile",
+                "loadfile",
+                "ipairs",
+                "pairs",
+                "tostring",
+                "tonumber",
+                "type",
+                "os",
+                "string",
+                "math",
+                "table",
+            )
+        }
+        package = Table()
+        package["path"] = ";".join(parser.search)
+        self.globals["package"] = package
+
+
+class Evaluator:
+    def __init__(self, engine, file, env=None):
+        self.engine = engine
+        self.p = engine.p
+        self.budget = engine.budget
+        self.env = env if env is not None else ChainMap({}, engine.globals)
+        self.file = file
+        self.deps = []
+        self.startup = False
+
+    def add(
+        self,
+        node,
+        key="",
+        value=None,
+        *,
+        problem="",
+        reason="",
+        data=None,
+        location=None,
+        deps=None,
+    ):
         raw = text(node)
-        item = parser.add(
-            file,
+        return self.p.add(
+            location or self.file,
             node.start_point.row + 1,
             raw,
             key,
             raw if value is None else value,
-            lua=True,
-            deps=deps,
             problem=problem,
+            reason=reason,
+            lua=True,
+            data=data,
+            deps=list(dict.fromkeys(self.deps if deps is None else deps))[:256],
+            span=(node.start_byte, node.end_byte, node.end_point.row + 1),
         )
-        deps.clear()
-        return item
 
-    def export(node, prefix=""):
-        for k, v, f in table(node):
-            try:
-                if not k:
-                    raise ValueError
-                if v.type == "table_constructor":
-                    export(v, prefix + k + ".")
-                else:
-                    exports[prefix + k] = literal(v)
-                    add(f, "$" + prefix + k, exports[prefix + k])
-            except ValueError:
-                add(f)
-
-    def config(node, prefix=""):
-        for key, v, f in table(node):
-            name = prefix + key
-            try:
-                if not key:
-                    raise ValueError
-                if v.type != "table_constructor":
-                    add(f, name, literal(v))
-                elif name.endswith("_border"):
-                    options = {k: x for k, x, _ in table(v)}
-                    colors = [literal(x) for _, x, _ in table(options["colors"])]
-                    angle = literal(options["angle"]) if "angle" in options else "0"
-                    add(f, name, " ".join(colors) + " " + angle + "deg")
-                elif name.endswith(("gaps_in", "gaps_out")):
-                    add(f, name, " ".join(literal(x) for _, x, _ in table(v)))
-                else:
-                    config(v, name + ".")
-            except (KeyError, ValueError, IndexError):
-                add(f)
-
-    def statement(node, startup=False):
-        deps.clear()
-        if node.has_error:
-            add(node, problem="Lua syntax error")
-            return
-        if node.type == "return_statement":
-            export(children(children(node)[0])[0])
-            return
-        if node.type in {"variable_declaration", "assignment_statement"}:
-            assign = children(node)[0] if node.type == "variable_declaration" else node
-            left, right = children(assign)
-            if (
-                len(children(left)) != 1
-                or len(children(right)) != 1
-                or children(left)[0].type != "identifier"
-            ):
-                raise ValueError
-            name = text(left)
-            expr = children(right)[0]
-            for key in list(env):
-                if key.startswith(name + "."):
-                    del env[key]
-            if (
-                expr.type == "function_call"
-                and text(expr.child_by_field_name("name")) == "require"
-            ):
-                env.pop(name, None)
-                module = literal(children(expr.child_by_field_name("arguments"))[0])
-                item = add(node, "require", module)
-                for target in item.targets:
-                    for k, v in parser.modules.get(target, {}).items():
-                        env[name + "." + k] = v
-                return
-            try:
-                value = literal(children(right)[0])
-            except ValueError:
-                env.pop(name, None)
-                raise
-            env[name] = value
-            add(node, "$" + name, value)
-            return
-        if node.type != "function_call":
-            raise ValueError
-        name = text(node.child_by_field_name("name"))
-        args = children(node.child_by_field_name("arguments"))
-        if name == "hl.config":
-            config(args[0])
-        elif name in {"require", "dofile", "hl.exec_cmd", "hl.env", "hl.submap"}:
-            key = {
-                "hl.exec_cmd": "exec-once" if startup else "exec",
-                "hl.env": "env",
-                "hl.submap": "submap",
-            }.get(name, name)
-            add(node, key, ",".join(literal(a) for a in args))
-        elif (
-            name == "hl.on"
-            and literal(args[0]) == "hyprland.start"
-            and args[1].type == "function_definition"
-        ):
-            body = args[1].child_by_field_name("body")
-            if body:
-                for stmt in children(body):
-                    if (
-                        stmt.type == "function_call"
-                        and text(stmt.child_by_field_name("name")) == "hl.exec_cmd"
-                    ):
-                        attempt(stmt, True)
-                    else:
-                        add(stmt)
-        elif name == "hl.monitor":
-            opts = {k: literal(v) for k, v, _ in table(args[0])}
-            values = [opts.pop("output")]
-            if opts.pop("disabled", "false") == "true":
-                values.append("disable")
-            else:
-                values.extend(
-                    opts.pop(k, d)
-                    for k, d in (
-                        ("mode", "preferred"),
-                        ("position", "auto"),
-                        ("scale", "auto"),
-                    )
-                )
-            add(
-                node,
-                "monitor",
-                ",".join(values + [f"{k}={v}" for k, v in opts.items()]),
-            )
-        elif name == "hl.bind" and args[1].type == "function_call":
-            keys = [s.strip() for s in literal(args[0]).split("+")]
-            flags = (
-                {k: literal(v) for k, v, _ in table(args[2])} if len(args) > 2 else {}
-            )
-            mapping = {
-                "release": "r",
-                "repeating": "e",
-                "mouse": "m",
-                "locked": "l",
-                "non_consuming": "n",
-                "transparent": "t",
-                "ignore_mods": "i",
-                "long_press": "o",
-                "click": "c",
-                "drag": "g",
-            }
-            variant = "bind" + "".join(
-                s for k, s in mapping.items() if flags.get(k) == "true"
-            )
-            cmd = text(args[1].child_by_field_name("name"))
-            if not cmd.startswith("hl.dsp."):
-                raise ValueError
-            dispatcher = cmd.removeprefix("hl.dsp.")
-            argument = text(args[1].child_by_field_name("arguments"))
-            if dispatcher == "exec_cmd":
-                dispatcher = "exec"
-                argument = literal(
-                    children(args[1].child_by_field_name("arguments"))[0]
-                )
-            if flags.keys() - mapping.keys():
-                add(args[2])
-            add(
-                node,
-                variant,
-                ",".join([" ".join(keys[:-1]), keys[-1], dispatcher, argument]),
-            )
-        elif name == "hl.animation":
-            opts = {k: literal(v) for k, v, _ in table(args[0])}
-            if "spring" in opts:
-                raise ValueError
-            add(
-                node,
-                "animation",
-                ",".join(
-                    opts.get(k, "")
-                    for k in ("leaf", "enabled", "speed", "bezier", "style")
-                ),
-            )
-        elif name == "hl.curve":
-            opts = {k: v for k, v, _ in table(args[1])}
-            points = [
-                literal(v)
-                for _, pair, _ in table(opts["points"])
-                for _, v, _ in table(pair)
-            ]
-            add(node, "bezier", ",".join([literal(args[0]), *points]))
-        elif name in {
-            "hl.window_rule",
-            "hl.layer_rule",
-            "hl.workspace_rule",
-            "hl.gesture",
-            "hl.device",
-        }:
-            add(node, name[3:].replace("_", ""))
-        else:
-            raise ValueError
-
-    def attempt(node, startup=False):
+    def evaluate(self, node):
+        self.budget.tick()
         try:
-            statement(node, startup)
-        except (IndexError, KeyError, ValueError, RecursionError):
-            add(node)
+            value = self.expression(node)
+        except (
+            Dynamic,
+            ArithmeticError,
+            IndexError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            return Unknown(str(exc) or "Unsupported Lua expression")
+        if isinstance(value, str):
+            self.budget.allocate(len(value))
+        return value
 
-    for node in children(tree.root_node):
-        attempt(node)
-    parser.modules[file] = exports
+    def key(self, node):
+        name = field(node, "field")
+        return (
+            text(name)
+            if node.type == "dot_index_expression"
+            else known(self.evaluate(name))
+        )
+
+    def expression(self, node):
+        t = node.type
+        if t == "string":
+            return string(text(node))
+        if t == "number":
+            s = text(node)
+            if len(s) > 64:
+                raise Dynamic("Long numeric literal")
+            return numeric(
+                float(s)
+                if any(c in s.lower() for c in ".e") and not s.startswith("0x")
+                else int(s, 0)
+            )
+        if t in {"nil", "true", "false"}:
+            return {"nil": None, "true": True, "false": False}[t]
+        if t == "identifier":
+            name = text(node)
+            if name not in self.env:
+                raise Dynamic("Unresolved identifier " + name[:80])
+            value = self.env[name]
+            if not isinstance(value, Symbol) and name != "package":
+                self.deps.append(name)
+            return value
+        if t == "parenthesized_expression":
+            return self.evaluate(children(node)[0])
+        if t == "function_definition":
+            return Function(node, self.env, self.file)
+        if t == "table_constructor":
+            result = Table()
+            index = 1
+            for f in children(node):
+                k = field(f, "name")
+                if not k:
+                    key = index
+                    index += 1
+                elif k.type == "identifier" and not text(f).startswith("["):
+                    key = text(k)
+                else:
+                    key = known(self.evaluate(k))
+                if type(key) not in (str, int):
+                    raise Dynamic("Unsupported table key")
+                start = len(self.deps)
+                value = self.evaluate(field(f, "value"))
+                result[key] = value
+                result.fields[key] = (f, self.file, self.deps[start:])
+            return result
+        if t in ("dot_index_expression", "bracket_index_expression"):
+            start = len(self.deps)
+            base = known(self.evaluate(field(node, "table")))
+            key = self.key(node)
+            if isinstance(base, Symbol):
+                return Symbol(base.name + "." + scalar(key))
+            if not isinstance(base, Table):
+                raise Dynamic("Unknown table reference")
+            dependency = text(node)
+            if len(dependency) > 512:
+                raise Limit("Lua dependency length limit")
+            self.deps[start:] = [dependency]
+            if key in base.fields:
+                self.deps.extend(base.fields[key][2][:32])
+            if key not in base:
+                return None
+            return base[key]
+        if t == "unary_expression":
+            op = node.child(0).type
+            a = known(self.evaluate(children(node)[0]))
+            if op == "not":
+                return not truth(a)
+            if op == "-":
+                return -numeric(a)
+            if op == "#":
+                return (
+                    len(a.encode())
+                    if isinstance(a, str)
+                    else len(a.array())
+                    if isinstance(a, Table)
+                    else Unknown("Unknown length")
+                )
+        if t == "binary_expression":
+            left, right = children(node)
+            op = node.child(1).type
+            a = known(self.evaluate(left))
+            if op == "and":
+                return self.evaluate(right) if truth(a) else a
+            if op == "or":
+                return a if truth(a) else self.evaluate(right)
+            return binary(op, a, self.evaluate(right))
+        if t == "function_call":
+            func = known(self.evaluate(field(node, "name")))
+            args = [self.evaluate(n) for n in children(field(node, "arguments"))]
+            if isinstance(func, Function):
+                return self.invoke(func, args)
+            if not isinstance(func, Symbol):
+                raise Dynamic("Unresolved function")
+            return self.call(node, func.name, args)
+        raise Dynamic("Unsupported Lua " + t)
+
+    def invoke(self, fn, args, startup=False):
+        if self.budget.depth >= 16:
+            raise Limit("Lua recursion limit")
+        names = children(field(fn.body, "parameters"))
+        env = fn.env.new_child(
+            {text(k): args[i] if i < len(args) else None for i, k in enumerate(names)}
+        )
+        child = Evaluator(self.engine, fn.file, env)
+        child.startup = startup
+        self.budget.depth += 1
+        try:
+            child.block(field(fn.body, "body"))
+        except Return as result:
+            self.deps.extend(child.deps)
+            return result.args[0]
+        finally:
+            self.budget.depth -= 1
+
+    def call(self, node, name, args):
+        from .lua_api import registration
+
+        if name.startswith("hl."):
+            return registration(self, node, name, args)
+        if name in ("require", "dofile", "loadfile"):
+            if len(args) != 1 or not isinstance(known(args[0]), str):
+                raise Dynamic("Dynamic module path")
+            src = self.add(node, name, args[0])
+            if src.targets and not src.problem and not src.reason:
+                return self.p.modules.get(src.targets[0], Unknown("No static export"))
+            return Unknown(src.problem or src.reason or "Unresolved module")
+        if name == "os.getenv" and args == ["HOME"]:
+            return str(Path.home())
+        if name in ("math.floor", "math.ceil", "math.abs"):
+            import math
+
+            return {"math.floor": math.floor, "math.ceil": math.ceil, "math.abs": abs}[
+                name
+            ](numeric(args[0]))
+        if name == "type":
+            x = known(args[0])
+            return {
+                Table: "table",
+                bool: "boolean",
+                str: "string",
+                float: "number",
+                int: "number",
+                Function: "function",
+                type(None): "nil",
+            }[type(x)]
+        if name == "tostring":
+            return "nil" if args[0] is None else scalar(args[0])
+        if name == "tonumber":
+            return numeric(float(scalar(args[0])))
+        if (
+            name in ("string.lower", "string.upper")
+            and isinstance(args[0], str)
+            and args[0].isascii()
+        ):
+            return args[0].upper() if name.endswith("upper") else args[0].lower()
+        if name == "table.insert" and len(args) == 2 and isinstance(args[0], Table):
+            target = args[0]
+            index = len(target) + 1
+            target[index] = args[1]
+            target.fields[index] = (node, self.file, list(self.deps))
+            return None
+        raise Dynamic("Runtime call " + name[:100])
+
+    def assign(self, target, value, local=False):
+        if target.type == "identifier":
+            name = text(target)
+            if local and name in self.env.maps[0]:
+                if len(self.env.maps) >= 128:
+                    raise Limit("Lexical scope limit")
+                self.env = self.env.new_child()
+            scope = (
+                self.env.maps[0]
+                if local
+                else next((m for m in self.env.maps if name in m), self.engine.globals)
+            )
+            scope[name] = value
+            return
+        if target.type not in ("dot_index_expression", "bracket_index_expression"):
+            raise Dynamic("Unsupported assignment")
+        obj = known(self.evaluate(field(target, "table")))
+        key = self.key(target)
+        if not isinstance(obj, Table) or type(key) not in (int, str):
+            raise Dynamic("Dynamic table update")
+        if obj is self.engine.globals["package"] and key == "path":
+            self.p.search = scalar(value).split(";")[:32]
+        obj[key] = value
+        obj.fields[key] = (target, self.file, list(self.deps))
+
+    def scoped(self, body, scope=None):
+        old = self.env
+        self.env = old.new_child(scope or {})
+        try:
+            self.block(body)
+        finally:
+            self.env = old
+
+    def loop(self, node):
+        clause = field(node, "clause")
+        body = field(node, "body")
+        if clause.type == "for_numeric_clause":
+            start, end = [
+                numeric(self.evaluate(field(clause, k))) for k in ("start", "end")
+            ]
+            step = (
+                numeric(self.evaluate(field(clause, "step")))
+                if field(clause, "step")
+                else 1
+            )
+            if not step or not all(type(x) is int for x in (start, end, step)):
+                raise Dynamic("Non-integer or zero-step loop")
+            items = range(start, end + (1 if step > 0 else -1), step)
+            names = [text(field(clause, "name"))]
+            rows = ((x,) for x in items)
+        else:
+            names, expr = children(clause)
+            names = [text(k) for k in children(names)]
+            call = children(expr)[0]
+            if call.type != "function_call":
+                raise Dynamic("Dynamic iterator")
+            func = known(self.evaluate(field(call, "name")))
+            tab = known(self.evaluate(children(field(call, "arguments"))[0]))
+            if (
+                not isinstance(tab, Table)
+                or not isinstance(func, Symbol)
+                or func.name not in ("ipairs", "pairs")
+            ):
+                raise Dynamic("Dynamic iterator")
+            if func.name == "pairs" and len(tab) > 1:
+                self.add(node, reason="pairs traversal order is runtime-dependent")
+            items = (
+                list(tab.items())
+                if func.name == "pairs"
+                else list(enumerate(tab.array(), 1))
+            )
+            rows = iter(items)
+        if len(items) > 512:
+            raise Limit("Lua loop limit (512 iterations)")
+        for row in rows:
+            self.budget.tick()
+            self.scoped(body, dict(zip(names, row)))
+
+    def statement(self, node):
+        t = node.type
+        if node.has_error:
+            self.add(node, problem="Lua syntax error")
+            return
+        if t == "return_statement":
+            expr = children(node)
+            raise Return(self.evaluate(children(expr[0])[0]) if expr else None)
+        if t == "function_declaration":
+            self.assign(
+                field(node, "name"),
+                Function(node, self.env, self.file),
+                text(node).startswith("local "),
+            )
+        elif t in ("variable_declaration", "assignment_statement"):
+            local = t == "variable_declaration"
+            stmt = children(node)[0] if local else node
+            if stmt.type == "variable_list":
+                for k in children(stmt):
+                    self.assign(k, None, True)
+                return
+            left, right = children(stmt)
+            vals = [self.evaluate(k) for k in children(right)]
+            for i, k in enumerate(children(left)):
+                v = vals[i] if i < len(vals) else None
+                self.assign(k, v, local)
+                if isinstance(v, Unknown):
+                    if self.budget.depth:
+                        raise Dynamic(v.reason)
+                    self.add(node, reason=v.reason)
+                elif type(v) in (bool, int, float, str):
+                    self.add(node, "$" + text(k), scalar(v))
+        elif t == "function_call":
+            value = self.evaluate(node)
+            if isinstance(value, Unknown) and text(field(node, "name")) not in {
+                "require",
+                "dofile",
+                "loadfile",
+            }:
+                raise Dynamic(value.reason)
+        elif t == "do_statement":
+            self.scoped(field(node, "body"))
+        elif t == "if_statement":
+            for part in [node, *node.children_by_field_name("alternative")]:
+                if part.type == "else_statement":
+                    self.scoped(field(part, "body"))
+                    break
+                if truth(self.evaluate(field(part, "condition"))):
+                    self.scoped(field(part, "consequence"))
+                    break
+        elif t == "for_statement":
+            self.loop(node)
+        else:
+            raise Dynamic("Unsupported Lua " + t)
+
+    def invalidate(self, node):
+        """A skipped branch can change earlier bindings. Invalidate possible writes."""
+        pending = [node]
+        while pending:
+            item = pending.pop()
+            self.budget.tick()
+            if item.type in {
+                "function_definition",
+                "function_declaration",
+                "variable_declaration",
+            }:
+                continue
+            if item.type == "assignment_statement":
+                for target in children(children(item)[0]):
+                    while target.type in (
+                        "dot_index_expression",
+                        "bracket_index_expression",
+                    ):
+                        target = field(target, "table")
+                    if target.type == "identifier":
+                        name = text(target)
+                        previous = self.env.get(name)
+                        if isinstance(previous, Table):
+                            for key in previous:
+                                self.budget.tick()
+                                previous[key] = Unknown(
+                                    "Table may change in unresolved control flow"
+                                )
+                        self.assign(
+                            target, Unknown("Assignment in unresolved control flow")
+                        )
+            pending.extend(children(item))
+
+    def block(self, body):
+        if body is None:
+            return
+        for node in children(body):
+            self.budget.tick()
+            self.deps = []
+            try:
+                self.statement(node)
+            except (Dynamic, TypeError, KeyError, IndexError, ArithmeticError) as exc:
+                if node.type in {
+                    "if_statement",
+                    "while_statement",
+                    "for_statement",
+                    "repeat_statement",
+                }:
+                    self.invalidate(node)
+                if self.budget.depth:
+                    raise Dynamic(
+                        f"{self.file}:{node.start_point.row + 1} · {exc}"
+                    ) from exc
+                self.add(node, reason=str(exc) or "Unresolved statement")
+
+
+def parse_lua(parser: Parser, data: bytes, file: str):
+    parser.config.source_text[file] = data.decode()
+    if parser.lua is None:
+        parser.lua = Engine(parser)
+    if len(data) > 1 << 20:
+        raise ValueError("Lua source exceeds the 1 MiB static parser limit")
+    tree = TreeParser(LANGUAGE).parse(data)
+    evaluator = Evaluator(parser.lua, file)
+    result = None
+    try:
+        evaluator.block(tree.root_node)
+    except Return as ret:
+        result = ret.args[0]
+        if isinstance(result, Unknown):
+            evaluator.add(tree.root_node, reason=result.reason)
+    except (RecursionError, Limit) as exc:
+        result = Unknown(str(exc))
+        evaluator.add(tree.root_node, reason="Static limit reached: " + str(exc))
+    parser.modules[file] = result

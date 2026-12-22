@@ -36,6 +36,7 @@ class Finding(BaseModel):
     recommendation: str
     source: str
     line_number: int | None = None
+    ordinal: int | None = None
 
 
 class Report(BaseModel):

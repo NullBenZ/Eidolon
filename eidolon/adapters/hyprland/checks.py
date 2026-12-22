@@ -7,6 +7,7 @@ from pathlib import Path
 
 from eidolon.models import Finding, Label, Severity
 
+from . import rules
 from .geometry import AUTO, SPECIAL, mode, scale_value, screen
 from .models import Directive, HyprlandConfig, MonitorInfo
 from .parser import fields
@@ -30,6 +31,7 @@ def finding(
         recommendation=fix,
         source=item.file,
         line_number=item.line_number,
+        ordinal=item.ordinal,
     )
 
 
@@ -120,7 +122,27 @@ def check_monitor_modes(config, monitors_info):
                 m, "HYP-POS", "Invalid monitor position", "Use signed XxY or auto."
             )
             continue
-        if rect and m.name and not m.extras:
+        extras = {}
+        entries = iter(m.extras)
+        for entry in entries:
+            key, sep, val = entry.partition("=")
+            extras[key.strip()] = val.strip() if sep else next(entries, "")
+        if "transform" in extras:
+            if not re.fullmatch("[0-7]", extras["transform"]):
+                yield finding(m, "HYP-TRANSFORM", "Expected transform from 0 to 7")
+                continue
+            if rect:
+                rect.transform = int(extras["transform"])
+        if "mirror" in extras and (not extras["mirror"] or extras["mirror"] == m.name):
+            yield finding(m, "HYP-MIRROR", "Expected a different output to mirror")
+            continue
+        if (
+            "mirror" in extras
+            and monitors_info
+            and not any(o.name == extras["mirror"] for o in monitors_info)
+        ):
+            yield unknown(m, "Mirror target not found among connected outputs")
+        if rect and m.name and not extras.keys() - {"transform"}:
             for other in rectangles:
                 if (
                     rect.x < other.x + other.width
@@ -136,7 +158,7 @@ def check_monitor_modes(config, monitors_info):
                         Severity.WARNING,
                     )
             rectangles.append(rect)
-        if m.extras:
+        if extras.keys() - {"transform", "mirror"}:
             yield unknown(m, "Additional monitor options not checked")
         target = next((i for i in monitors_info or [] if i.name == m.name), None)
         if not target and monitors_info and m.name and not m.name.startswith("desc:"):
@@ -183,6 +205,8 @@ def executable(command: str) -> str | None:
     try:
         words = iter(shlex.split(command))
         for word in words:
+            if word.startswith("PATH="):
+                return None
             if re.match(r"^[A-Za-z_]\w*=", word):
                 continue
             if word in {"env", "/usr/bin/env", "exec"}:
@@ -192,6 +216,22 @@ def executable(command: str) -> str | None:
                 or any(c in word for c in "$`;&|<>()*?")
                 or word
                 in {
+                    "echo",
+                    "printf",
+                    "alias",
+                    "type",
+                    "eval",
+                    "true",
+                    "false",
+                    "return",
+                    "read",
+                    "set",
+                    "unset",
+                    "umask",
+                    "case",
+                    "until",
+                    "do",
+                    "!",
                     "if",
                     "for",
                     "while",
@@ -215,7 +255,7 @@ def executable(command: str) -> str | None:
 
 def check_exec_commands(config):
     for item in [*config.execs, *config.binds]:
-        if item.overridden:
+        if item.overridden or item.reason:
             continue
         if item.category == "Keybind" and item.dispatcher not in {"exec", "execr"}:
             continue
@@ -225,6 +265,10 @@ def check_exec_commands(config):
             yield finding(item, "HYP-CMD", "Missing command", "Supply an executable.")
         elif not binary or item.unresolved:
             yield unknown(item, "Dynamic or malformed command")
+        elif not shutil.which(binary) and any(
+            c in command for c in (";", "&&", "||", "$", "|", "\n", "`")
+        ):
+            yield unknown(item, "Shell-dependent executable resolution")
         elif not shutil.which(binary):
             yield finding(
                 item,
@@ -238,7 +282,7 @@ def check_exec_commands(config):
 
 def check_source_paths(config, config_dir):
     for src in config.sources:
-        if src.unresolved:
+        if src.unresolved or src.reason:
             continue
         if src.setting == "require" and src.problem == "Module not found locally":
             yield finding(
@@ -276,6 +320,9 @@ def check_settings(cfg):
                 "Overridden by a later declaration",
                 severity=Severity.WARNING,
             )
+        if s.reason and not s.problem:
+            yield unknown(s, s.reason)
+            continue
         if s.unresolved:
             yield finding(
                 s,
@@ -296,9 +343,21 @@ def check_settings(cfg):
             yield finding(s, "HYP-SYNTAX", s.problem)
             continue
         k, v = s.setting, s.effective
-        issue = validate(k, v)
+        issue = validate(k, v, cfg.options)
+        partial = False
+        if s.category == "Unknown":
+            yield unknown(s, "Unsupported syntax · " + s.raw_line.strip()[:100])
+            continue
+        if s.data.get("type") is not None:
+            kind = cfg.options.get(k, {}).get("type")
+            if kind == "string" and s.data["type"] != "str":
+                issue = "Expected a string"
+            if kind == "boolean" and s.data["type"] != "bool":
+                issue = "Expected a Lua boolean"
         if s.category == "Keybind":
-            if s.dispatcher in {"exec", "execr"}:
+            issue = rules.binding(s)
+            partial = True
+            if s.dispatcher in {"exec", "execr"} and not issue:
                 continue
             if s.dispatcher in {
                 "workspace",
@@ -342,6 +401,50 @@ def check_settings(cfg):
                 "down",
             }:
                 issue = "Invalid focus direction"
+        elif k in {"env", "envd"}:
+            name, comma, _ = v.partition(",")
+            issue = (
+                ""
+                if comma and re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", name)
+                else "Expected environment name and value"
+            )
+        elif k in {"pragma", "event", "submap"}:
+            issue = "" if v else "Missing name"
+            partial = True
+        elif k == "unbind":
+            parts = fields(v)
+            issue = ("" if parts[1] else "Missing key") if len(parts) == 2 else None
+        elif k.split(".")[0] in {
+            "windowrule",
+            "layerrule",
+            "workspacerule",
+            "workspace",
+        }:
+            issue = rules.rule(s)
+            partial = True
+        elif k == "windowrulev2":
+            yield finding(
+                s,
+                "HYP-LEGACY",
+                "Legacy windowrulev2 syntax. Check against the target version.",
+                severity=Severity.INFO,
+                label=Label.UNKNOWN,
+            )
+            continue
+        elif k.split(".")[0] in {"device", "gesture", "permission"}:
+            issue = rules.specification(s, cfg.options)
+            partial = True
+        elif k == "spring":
+            args = fields(v)
+            if (
+                len(args) != 4
+                or not args[0]
+                or any(number(x) is None or float(x) <= 0 for x in args[1:])
+            ):
+                issue = "Expected a name, positive mass, stiffness and damping"
+            else:
+                curves.add(args[0])
+                issue = ""
         elif k == "bezier":
             args = fields(v)
             if (
@@ -355,6 +458,8 @@ def check_settings(cfg):
                 issue = ""
         elif k == "animation":
             args = fields(v)
+            issue = rules.animation(args)
+            partial = True
             if len(args) < 2 or args[1].lower() not in BOOL:
                 issue = "Invalid animation switch"
             elif args[1].lower() in {"1", "true", "on", "yes"}:
@@ -370,8 +475,7 @@ def check_settings(cfg):
                         Label.LIKELY,
                     )
                     continue
-        elif k == "workspace" and fields(v)[0] in {"", "0", "name:"}:
-            issue = "Invalid workspace identifier"
+
         elif s.category == "Variable":
             yield fact(s, "Static assignment recorded")
             continue
@@ -379,10 +483,22 @@ def check_settings(cfg):
             yield (
                 unknown(s, "Unsupported syntax · " + s.raw_line.strip()[:100])
                 if s.category == "Unknown"
-                else unknown(s)
+                else unknown(
+                    s,
+                    "Unrecognized option or unsupported category"
+                    if "." in k and k not in cfg.options
+                    else "No validation rule for this setting",
+                )
             )
         elif issue:
             yield finding(s, "HYP-VALUE", issue, "Check the value and units.")
+        elif partial or cfg.options.get(k, {}).get("type") == "string":
+            yield finding(
+                s,
+                "HYP-PART",
+                "Declaration shape checked. Runtime behavior and additional constraints remain unchecked.",
+                severity=Severity.INFO,
+            )
         else:
             yield fact(s, "Value matches supported syntax or range")
 
@@ -392,6 +508,10 @@ def run_checks(
     config_dir: Path,
     monitors_info: list[MonitorInfo] | None = None,
 ) -> list[Finding]:
+    if not config.options:
+        from .schema import attach
+
+        attach(config)
     return [
         *check_duplicate_binds(config),
         *check_monitor_modes(config, monitors_info),

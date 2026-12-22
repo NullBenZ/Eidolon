@@ -18,7 +18,7 @@ SAMPLE = screen("A", "960x600", "0x0", "1")
 def test_no_live_resources(monkeypatch, tmp_path):
     monkeypatch.setenv("WAYLAND_DISPLAY", "private-desktop")
     monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "real")
-    args = nested.command(tmp_path, SAMPLE)
+    args = nested.command(tmp_path, SAMPLE, "/dev/dri/renderD129")
     assert "--unshare-all" in args and "--clearenv" in args
     assert not {
         "private-desktop",
@@ -28,7 +28,7 @@ def test_no_live_resources(monkeypatch, tmp_path):
         "/dev/input",
         str(Path.home()),
     } & set(args)
-    assert args[args.index("--dev-bind") + 1] == "/dev/dri/renderD128"
+    assert args[args.index("--dev-bind") + 1] == "/dev/dri/renderD129"
     assert "--die-with-parent" in args
 
 
@@ -189,6 +189,7 @@ def test_invalid_capture_cleanup(monkeypatch):
 
     monkeypatch.setattr(nested, "missing", lambda: None)
     monkeypatch.setattr(nested, "execute", fake)
+    monkeypatch.setattr(nested.gpu, "candidates", lambda _: ["/dev/dri/renderD129"])
     with pytest.raises(ValueError, match="dimensions"):
         nested.render({}, [SAMPLE], Image.new("RGB", (2, 2)), 2)
     assert not paths[0].exists()

@@ -1,5 +1,4 @@
-import os
-from pathlib import Path
+from .paths import config_home
 
 try:
     import tomllib
@@ -45,6 +44,7 @@ class Preview(Section):
     comparison: Literal["side", "slider", "before", "after"] = "slider"
     timeout: float = Field(default=15, ge=1, le=60)
     wallpaper: str = ""
+    gpu: str = ""
 
 
 class UI(Section):
@@ -61,10 +61,7 @@ class Settings(Section):
 
 
 def load_settings(**overrides) -> Settings:
-    path = (
-        Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
-        / "eidolon/config.toml"
-    )
+    path = config_home() / "eidolon/config.toml"
     try:
         data = tomllib.loads(path.read_text()) if path.is_file() else {}
         ai = data.setdefault("ai", {})

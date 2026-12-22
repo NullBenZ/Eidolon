@@ -7,7 +7,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+try:
+    import httpx
+except ImportError:
+    httpx = None
 from pydantic import BaseModel, Field, field_validator
 
 from .proposals import allowed
@@ -277,6 +280,8 @@ class AIProvider:
         return data["choices"][0]["message"]["content"]
 
     def _call(self, system, data, schema):
+        if httpx is None:
+            return None, "Install eidolon[ai] to use providers"
         if not self.is_configured:
             return None, "Provider URL, model or API key not configured"
         try:
