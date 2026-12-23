@@ -57,6 +57,11 @@ class Menu:
 
 
 class Composer(TextArea):
+    def check_consume_key(self, key, character=None):
+        if key in {"r", "p", "space"} and self.app.check_action("adjust", (key,)):
+            return False
+        return super().check_consume_key(key, character)
+
     async def _on_paste(self, event):
         event.stop()
         event.prevent_default()
@@ -108,6 +113,9 @@ class Shell(App):
         self.reader = None
         self.job = None
         self.base = None
+        self.live = None
+        self.launch_watch = False
+        self.watch_root = self.watch_backend = None
         self.draft = None
         self.ignored = set()
         self.saved = set()
@@ -162,6 +170,12 @@ class Shell(App):
         self.header()
         if not self.path:
             self.note("Choose a root with /analyze PATH", "warning")
+        if session.storage.journal().exists():
+            self.note("Interrupted file transaction · inspect with /recover", "warning")
+        if self.launch_watch:
+            self.launch_watch = False
+            self.execute("watch")
+            return
         if self.settings.ui.startup == "check" and self.path:
             self.execute("check")
         if self.settings.ui.startup == "composer":
@@ -252,6 +266,8 @@ class Shell(App):
             root,
             f"{backend}  ·  {editor}  ·  AI {self.settings.ai.provider if self.settings.ai.enabled else 'off'}",
         ]
+        if self.live:
+            lines[2] = self.live_status()
         text = Text(no_wrap=True, overflow="ellipsis")
         for i, (ghost, line) in enumerate(zip(mascot, lines)):
             text.append(self.styled(ghost, "interactive", True))
@@ -335,6 +351,8 @@ class Shell(App):
             self.palette = None
         elif self.stack:
             self.stack.pop()
+        elif self.live:
+            self.live_menu()
         elif self.draft:
             self.review()
         else:
@@ -389,7 +407,7 @@ class Shell(App):
             rows = [
                 (f"/{name:<15}{hint}", lambda name=name: self.submit("/" + name))
                 for name, hint in COMMANDS.items()
-                if self.draft or name not in DRAFT
+                if self.draft or self.live or name not in DRAFT
             ]
             self.palette = Menu("Commands", fuzzy(text[1:], rows), kind="palette")
         elif self.stack and self.stack[-1].search:
@@ -446,6 +464,12 @@ class Shell(App):
                     True,
                 )
             )
+            if menu.kind == "channels" and not self.no_color:
+                for color in self.swatches:
+                    if color.startswith("#"):
+                        pos = info.plain.find("▉ " + color)
+                        if pos >= 0:
+                            info.stylize(color[:7], pos, pos + 1)
             if not n:
                 info.append("\n  No matches")
             for i, (label, _) in enumerate(self.rows[offset : offset + limit], offset):
@@ -470,6 +494,20 @@ class Shell(App):
                 if menu.kind != "palette"
                 else "↑↓ Move   Tab Complete   Enter Run   Esc Close"
             )
+        if menu and menu.kind in {"appearance", "channels"}:
+            hints = (
+                "←→ Adjust  R Reset  P Compare  Enter Edit  Esc Back"
+                if width < 75
+                else "←→ Adjust   Shift Large   R Reset   P Compare   Enter Edit   Esc Back"
+            )
+        if menu and menu.kind == "home" and width >= 70 and self.rows:
+            name = self.rows[menu.index][0].split("/")[-1]
+            self.input.placeholder = {
+                "watch": "Edit private drafts with a live preview",
+                "edit": "Open one temporary copy in your editor",
+                "history": "Compare and restore local backups",
+                "preview": "Render a single isolated scene",
+            }.get(name, PLACEHOLDER)
         self.gap.display = self.reader is None
         self.scroll.styles.max_height = max(
             1,
@@ -503,7 +541,7 @@ class Shell(App):
     def failure(self, exc):
         if isinstance(exc, UnicodeError):
             message = "Invalid UTF-8 configuration"
-        elif isinstance(exc, (ValueError, OSError)):
+        elif isinstance(exc, (ValueError, OSError, RuntimeError)):
             message = str(exc)
         else:
             message = f"{type(exc).__name__} · Operation stopped"
@@ -656,10 +694,13 @@ class Shell(App):
         self.job = asyncio.create_task(run())
 
     async def on_unmount(self):
+        self.ready = False
         if self.job:
             if self.cancel_event:
                 self.cancel_event.set()
             await self.job
+        if self.live:
+            self.close_live()
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.tmp.cleanup()
 

@@ -9,7 +9,7 @@ from ..adapters.hyprland.comparator import visual
 from ..report import compact_path, count
 from . import preferences, session
 from .commands import COMMANDS, DRAFT, HELP
-from .shell import Shell
+from .live import LiveShell
 
 
 def location(f):
@@ -27,15 +27,19 @@ def describe(f):
     return f"{f.severity.value} · {f.label.value} · {f.rule_id}   {f.title}\n{location(f)}\n{f.evidence}\n{f.recommendation}"
 
 
-class Eidolon(Shell):
+class Eidolon(LiveShell):
     @property
     def analysis(self):
+        if self.live:
+            return self.live.work.analysis
         return self.draft.analysis if self.draft else self.base
 
     def execute(self, name, arg=""):
         self.reset()
         self.note("›  /" + name, "interactive")
-        if name in DRAFT and not self.draft:
+        if self.live_command(name, arg):
+            return
+        if name in DRAFT and not self.draft and not self.live:
             self.note("No draft · /edit or /fix", "warning")
             return
         if name == "clear":
@@ -455,6 +459,8 @@ class Eidolon(Shell):
         self.review()
 
     def edit(self, link, line=None):
+        if self.live:
+            return self.live_file(self.live.work.files[link.resolve()], line)
         if self.draft and self.draft.link != link:
             self.blocked()
             return
@@ -522,12 +528,17 @@ class Eidolon(Shell):
         self.choose(
             "Temporary draft only",
             [
-                ("Stage correction", partial(self.stage, link, result)),
+                ("Stage correction", partial(self.stage, link, result, data)),
                 ("Cancel", self.back),
             ],
         )
 
-    def stage(self, link, data):
+    def stage(self, link, data, expected=None):
+        if self.live:
+            w = self.live.work
+            if w.files[link.resolve()].data != expected:
+                raise ValueError("Draft changed · select correction again")
+            return self.save_live({link.resolve(): data})
         self.start(
             "Validating draft",
             lambda: session.Draft(self.base, link, data),
@@ -659,6 +670,8 @@ class Eidolon(Shell):
         )
 
     def leave(self):
+        if self.live:
+            return self.end_live(True)
         if self.draft:
             self.choose(
                 "Unsaved draft",
@@ -935,6 +948,9 @@ class Eidolon(Shell):
         )
 
     def request(self, text):
+        if self.live:
+            self.note("Live session · /appearance to adjust settings or /files to edit")
+            return
         if self.draft:
             self.blocked()
             return

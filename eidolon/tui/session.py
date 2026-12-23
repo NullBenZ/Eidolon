@@ -89,9 +89,9 @@ class Analysis:
         return result
 
 
-def analyze(path):
+def analyze(path, root=None):
     start = time.perf_counter()
-    cfg = load_config(path)
+    cfg = load_config(path, root)
     schema.attach(cfg, *schema.current())
     result = Analysis(cfg, machine.monitors())
     result.elapsed = (time.perf_counter() - start) * 1000

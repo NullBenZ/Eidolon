@@ -300,20 +300,91 @@ def executable_fixes(item, data):
     ]
 
 
-def literal_change(item, data, value):
+def literal_change(item, data, value, options=None):
     if (
         item.dependencies
         or item.unresolved
         or item.overridden
         or item.start_byte is None
-        or validate(item.setting, value) != ""
+        or validate(item.setting, value, options)
+        or (item.setting not in NESTED and item.setting != "animations.enabled")
+        or not value.isprintable()
     ):
         raise ValueError("No safe literal replacement. Use /edit.")
     raw = data[item.start_byte : item.end_byte]
     field = spans(raw, False, item.file.endswith(".lua")).get("value")
-    if not field or raw != item.raw_line.encode():
+    if item.file.endswith(".lua"):
+        from .adapters.hyprland.lua import LANGUAGE, TreeParser
+
+        # A field inside a shared table, callback or loop is not a direct setting.
+        node = (
+            TreeParser(LANGUAGE)
+            .parse(data)
+            .root_node.descendant_for_byte_range(item.start_byte, item.end_byte)
+        )
+        direct = node
+        while node and node.type in {"field", "table_constructor", "arguments"}:
+            node = node.parent
+        if (
+            not node
+            or node.type != "function_call"
+            or node.parent.type != "chunk"
+            or node.child_by_field_name("name").text != b"hl.config"
+        ):
+            raise ValueError("Indirect Lua configuration · edit manually")
+    if not field and item.file.endswith(".lua") and item.setting.endswith("_border"):
+        # A table gradient may contain comments and nested expressions. Only
+        # replace one uniquely matched quoted stop in a plain literal table.
+        old = item.effective.split()
+        new = value.split()
+        pairs = [(a, b) for a, b in zip(old, new) if a != b]
+        if len(old) == len(new) and len(pairs) == 1 and raw == item.raw_line.encode():
+            before, after = pairs[0]
+            from .adapters.hyprland.values import color
+
+            if (
+                color(before)
+                and color(after)
+                and direct.type == "field"
+                and direct.child_by_field_name("value").type == "table_constructor"
+                and "--" not in item.raw_line
+                and raw.count(before.encode()) == 1
+                and re.search(
+                    rb"""['"]""" + re.escape(before.encode()) + rb"""['"]""", raw
+                )
+            ):
+                start = raw.index(before.encode())
+                return Fix(
+                    item.setting,
+                    item.start_byte + start,
+                    item.start_byte + start + len(before),
+                    before.encode(),
+                    after.encode(),
+                )
+    if not field or item.derived or item.reason:
         raise ValueError("Edit this declaration manually with /edit.")
     start, end = field
+    from .visual import literal
+
+    encoded = literal(item.setting, value)
+    if not item.file.endswith(".lua"):
+        if (
+            raw[start:end].decode() != item.effective
+            or raw not in item.raw_line.encode()
+        ):
+            raise ValueError("Computed value · edit manually")
+    else:
+        if raw != item.raw_line.encode():
+            raise ValueError("Source changed · review again")
+        old = raw[start:end]
+        if encoded.startswith('"') and old.startswith((b"'", b'"')):
+            # All string forms are validated by the visual registry above.
+            quote = old[:1].decode()
+            value = quote + value + quote
+        elif old.startswith(b"0x") and re.fullmatch("0x[0-9a-fA-F]{8}", value):
+            pass
+        else:
+            value = encoded
     return Fix(
         item.setting,
         item.start_byte + start,

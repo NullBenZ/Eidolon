@@ -17,6 +17,8 @@ SECTIONS = {
     "Appearance": ["ui.theme", "ui.color", "ui.compact", "ui.mascot", "ui.animations"],
     "Preview": [
         "preview.enabled",
+        "preview.debounce_ms",
+        "preview.live_window",
         "preview.auto_preview",
         "preview.backend",
         "preview.display",
@@ -97,6 +99,8 @@ def save(settings, key, value):
                 or url.fragment
             ):
                 raise ValueError()
+        if name == "debounce_ms":
+            value = int(value)
         if name == "timeout":
             value = float(value)
         doc[section][name] = value

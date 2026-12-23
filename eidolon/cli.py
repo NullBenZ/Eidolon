@@ -84,6 +84,7 @@ def arguments(argv):
         argv = ["tui", *argv]
     verbs = parser.add_subparsers(dest="command")
     for cmd, help_text in {
+        "watch": "Open a live draft workspace",
         "tui": "Start an interactive configuration session",
         "analyze": "Inspect the configuration graph",
         "check": "Show problems only",
@@ -100,10 +101,12 @@ def arguments(argv):
         p.add_argument(
             "--no-color", action="store_true", help="Disable terminal colors"
         )
-        if cmd == "tui":
+        if cmd in {"tui", "watch"}:
             p.add_argument("path", nargs="?")
             p.add_argument("--root")
             p.add_argument("--editor")
+            if cmd == "watch":
+                p.add_argument("--backend", choices=["auto", "nested", "simulated"])
         elif cmd == "setup":
             p.add_argument("component", nargs="?", choices=["native"])
             group = p.add_mutually_exclusive_group()
@@ -241,7 +244,7 @@ def run(argv):
     cmd = args.command
     configure(no_color=args.no_color)
     try:
-        if cmd == "tui":
+        if cmd in {"tui", "watch"}:
             if not compatible():
                 say("Interactive mode needs a terminal. Try eidolon --help.")
                 return 2
@@ -252,9 +255,14 @@ def run(argv):
                     "Interactive mode needs eidolon[tui]. Try ./install.sh standard or eidolon --help."
                 )
                 return 1
-            Eidolon(
+            app = Eidolon(
                 load_settings(), args.path or args.root, args.editor, args.no_color
-            ).run()
+            )
+            if cmd == "watch":
+                app.launch_watch = True
+                app.watch_root = args.root
+                app.watch_backend = args.backend
+            app.run()
             return 0
         if cmd == "setup":
             if not args.component:

@@ -1,11 +1,14 @@
 """File operations shared by editing, undo and include snapshots."""
 
+import fcntl
 import hashlib
+import json
 import os
 import re
 import stat
 import tempfile
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -80,10 +83,16 @@ def backup_file(path: Path, suffix="bak", data: bytes | None = None) -> Path:
             raise
 
 
-def replace(
-    path: Path, data: bytes, original: bytes, validate: Callable, suffix="bak"
-) -> Path:
-    """Stage and sync the reviewed bytes in the target directory before committing."""
+def _sync(folder):
+    fd = os.open(folder, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _stage(path, data):
     info = check_writable(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".eidolon-")
     try:
@@ -91,31 +100,45 @@ def replace(
             os.fchown(fd, -1, info.st_gid)
             os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o777)
             _write(f, data)
+        yield info, Path(tmp)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _unchanged(path, info, original):
+    current = check_writable(path)
+    if (
+        not os.path.samestat(info, current)
+        or current.st_mode != info.st_mode
+        or current.st_gid != info.st_gid
+        or read_config(path) != original
+    ):
+        raise ValueError(f"Conflict. File changed during save: {path}")
+
+
+def replace(
+    path: Path, data: bytes, original: bytes, validate: Callable, suffix="bak"
+) -> Path:
+    """Stage and sync the reviewed bytes in the target directory before committing."""
+    with _stage(path, data) as (info, tmp):
         validate()
         backup = backup_file(path, suffix, original)
         try:
-            current = check_writable(path)
-            if (not os.path.samestat(info,current) or current.st_mode!=info.st_mode
-                or current.st_gid!=info.st_gid or get_file_hash(path)!=digest(original)) :
-                raise ValueError("Conflict. File changed during save.")
+            _unchanged(path, info, original)
             os.replace(tmp, path)
         except Exception:
             backup.unlink(missing_ok=True)
             raise
-        dir_fd = os.open(path.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        _sync(path.parent)
         return backup
-    finally:
-        Path(tmp).unlink(missing_ok=True)
 
 
 def backups(path: Path, suffix="bak"):
     if path.name.endswith(".bak"):
         raise ValueError("Pass the original file path")
-    pattern = re.compile(re.escape(path.name) + r"\.(\d{1,20}(?:_\d{1,20}){0,2})\." + re.escape(suffix))
+    pattern = re.compile(
+        re.escape(path.name) + r"\.(\d{1,20}(?:_\d{1,20}){0,2})\." + re.escape(suffix)
+    )
     candidates = {
         tuple(map(int, m[1].split("_"))): f
         for f in path.parent.iterdir()
@@ -155,3 +178,145 @@ def undo(link: Path, selected=None, reviewed=None, validate=None) -> Path:
     replace(path, previous, original, verify, "pre-undo")
     latest.rename(restored)
     return latest
+
+
+def journal():
+    from .paths import base
+
+    return base("STATE_HOME", ".local/state") / "eidolon" / "transaction.json"
+
+
+@contextmanager
+def _transaction():
+    path = journal()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield path
+    finally:
+        os.close(fd)
+
+
+def identity(path):
+    info = path.lstat()
+    return [info.st_dev, info.st_ino]
+
+
+def _recover(path, entries):
+    # A crash may occur between rename and recording progress. The staged
+    # inode and hash together identify our writes, including that last one.
+    results = []
+    unresolved = False
+    for row in reversed(entries):
+        dest, backup = Path(row["target"]), Path(row["backup"])
+        try:
+            current = read_config(dest)
+            if digest(current) == row["old"]:
+                results.append(f"Original present · {dest}")
+                continue
+
+            def verify(dest=dest, backup=backup, current=current, row=row):
+                if (
+                    dest.resolve() != dest
+                    or identity(dest) != row["staged"]
+                    or digest(current) != row["new"]
+                    or backup not in backups(dest)
+                    or get_file_hash(backup) != row["old"]
+                ):
+                    raise ValueError("Unrelated change or backup mismatch")
+
+            verify()
+            original = read_config(backup)
+            if digest(original) != row["old"]:
+                raise ValueError("Backup changed")
+            with _stage(dest, original) as (info, tmp):
+                verify()
+                _unchanged(dest, info, current)
+                os.replace(tmp, dest)
+                _sync(dest.parent)
+            results.append(f"Restored · {dest}")
+        except (ValueError, OSError) as exc:
+            unresolved = True
+            results.append(f"Unresolved · {dest} · {exc}")
+    if not unresolved:
+        path.unlink()
+        _sync(path.parent)
+    return results
+
+
+def recover(reviewed):
+    with _transaction() as path:
+        if path.is_symlink() or read_config(path) != reviewed:
+            raise ValueError("Recovery record changed")
+        entries = json.loads(reviewed)
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("Invalid recovery record")
+        for row in entries:
+            if (
+                not isinstance(row, dict)
+                or not all(
+                    isinstance(row.get(k), str)
+                    for k in ("target", "backup", "old", "new")
+                )
+                or not isinstance(row.get("staged"), list)
+            ):
+                raise ValueError("Invalid recovery entry")
+        return _recover(path, entries)
+
+
+def replace_many(writes, validate):
+    """Stage all files before the first rename. Roll back only known writes."""
+    from contextlib import ExitStack
+
+    with _transaction() as record, ExitStack() as stack:
+        if record.exists() or record.is_symlink():
+            raise ValueError(f"Pending recovery · {record} · use /recover")
+        validate()
+        stages = {}
+        for dest, (old, new) in writes.items():
+            info, tmp = stack.enter_context(_stage(dest, new))
+            _unchanged(dest, info, old)
+            stages[dest] = info, tmp
+        rows = []
+        for dest, (old, new) in writes.items():
+            backup = backup_file(dest, data=old)
+            _sync(dest.parent)
+            rows.append(
+                {
+                    "target": str(dest),
+                    "backup": str(backup),
+                    "old": digest(old),
+                    "new": digest(new),
+                    "staged": identity(stages[dest][1]),
+                }
+            )
+        validate()
+        encoded = json.dumps(rows).encode()
+        with tempfile.NamedTemporaryFile(dir=record.parent) as stream:
+            _write(stream, encoded)
+            os.link(stream.name, record)
+        _sync(record.parent)
+        applied = []
+        try:
+            for row in rows:
+                dest = Path(row["target"])
+                info, tmp = stages[dest]
+                _unchanged(dest, info, writes[dest][0])
+                if (
+                    identity(tmp) != row["staged"]
+                    or get_file_hash(tmp) != row["new"]
+                    or get_file_hash(Path(row["backup"])) != row["old"]
+                ):
+                    raise ValueError("Staged file or backup changed")
+                os.replace(tmp, dest)
+                applied.append(str(dest))
+                _sync(dest.parent)
+        except Exception as exc:
+            results = _recover(record, rows)
+            raise RuntimeError(
+                "\n".join([f"{exc} · applied {applied}", *results])
+            ) from exc
+        record.unlink()
+        _sync(record.parent)
+        return [Path(row["backup"]) for row in rows]

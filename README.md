@@ -94,9 +94,65 @@ If bare `eidolon` prints help, check that both input and output are terminals an
 
 [More rendered terminal captures](docs/terminal/) cover the picker, grouped findings, diff, settings, preview, backups and exit prompt. All examples use a temporary test configuration.
 
+## Live workspace
+
+Choose **Live workspace** or enter `/watch` in the terminal UI. A separate GTK window shows the draft as you save. You can try it with an entirely disposable configuration.
+
+```bash
+work=$(mktemp -d)
+printf 'monitor=,1280x800,0x0,1\ngeneral:gaps_out=5\ngeneral:border_size=2\ngeneral:col.active_border=rgb(bb9af7)\nsource=style.conf\n' > "$work/hyprland.conf"
+printf 'decoration:rounding=8\ndecoration:inactive_opacity=0.85\ndecoration:blur:enabled=true\n' > "$work/style.conf"
+eidolon watch "$work/hyprland.conf" --backend nested
+```
+
+Use `eidolon watch` for automatic discovery, `eidolon watch PATH` for another file or `eidolon watch "$work/style.conf" --root "$work/hyprland.conf" --backend simulated` without a native host. Watch requires the `tui` extra and a terminal. The optional window uses system Python with GTK 3, PyGObject and Cairo. See [Private compositor setup](#private-compositor-setup) for genuine captures. No extra Python packages are needed in an existing Phase 3.6 development install.
+
+![Eidolon appearance controls in a 100 by 30 terminal](docs/terminal/live-appearance-100x30.png)
+
+| Command | In a live session |
+| --- | --- |
+| `/watch [PATH]` | Start a workspace or return to its menu |
+| `/appearance [CATEGORY]` | Adjust configured settings. Choose general, decoration, blur, shadow, layout or animations. |
+| `/files`, `/edit [PATH]` | Select a draft, edit, see its temporary path, inspect its diff or reset it |
+| `/check`, `/errors`, `/warnings`, `/fix` | Inspect the combined draft and stage literal corrections |
+| `/preview`, `/refresh` | Reopen the viewer, compare or force a fresh analysis and frame |
+| `/changes`, `/review`, `/diff` | Review semantic changes, new issues and individual or combined diffs |
+| `/apply`, `/discard`, `/stop` | Confirm a save or close the session with a chance to review first |
+| `/recover` | Outside the workspace, review recovery after an interrupted application |
+
+### Adjust and edit
+
+Move with ↑ ↓. Use ← → for one step, Shift for five steps, Space for a switch, Enter for a value or choices, R to reset an existing setting, P to compare and Esc to go back. Opacity steps are 0.01 and 0.05. Use the [color editor](docs/terminal/live-colors-80x24.png) for RGB and alpha channels, individual gradient stops or direct entry. Supported inputs include `rgb(112233)`, `rgba(112233ff)`, `0xff112233` and `rgb(112233) rgb(445566) 45deg`. Direct color entry also accepts `#RRGGBB` and `#RRGGBBAA`.
+
+The options come from the detected schema and the bounded visual registry. Controls cover gaps, borders, rounding and power, opacity, dimming, blur, shadows and selected layouts. The scene is tiled and static. The animation switch edits the draft only. Fullscreen opacity needs a fullscreen scene, and animation styles and timings need manual editing. Shared variables, generated fields and computed Lua expressions can require manual edits. Inspect their source and affected settings before changing them. **Add setting to root draft** appends an explicit declaration only when absent and verifies the resulting effective value.
+
+In the [built-in editor](docs/terminal/live-editor-80x24.png), Ctrl+F finds text, Ctrl+G jumps to a line and Ctrl+S saves to the private draft. Unsaved keystrokes stay in the buffer. Ctrl+Z and Ctrl+Y undo and redo within the buffer. In workspace menus these keys undo and redo saved draft revisions across files. **Draft history and reset** can reset the whole workspace. Outside the session `/undo` uses real backups.
+
+External editing respects `--editor`, Eidolon settings, `VISUAL`, `EDITOR`, then Nano. Vim, Neovim and Nano take the terminal while watching continues in another thread. Code, Code-OSS, Codium, Sublime Text, gedit, Kate and Zed can run alongside Eidolon. Save and close external buffers before ending the session. A window may remain open after its temporary file has been removed.
+
+### What the preview shows
+
+![Two genuine frames from one isolated Hyprland instance](docs/live-comparison.png)
+
+[Six-second sequence of actual captured frames](docs/live-drafts.mp4) · synthetic content, played at two frames per second. The player shows saved states, with no recording of the active desktop.
+
+The private compositor stays alive across supported edits. Changing output geometry can require a new scene. **Nested** requires one virtual output and verified child sockets. **Simulated** uses Pillow. **Auto** can fall back to simulation. Choose Draft, Original, Compare or Fit in the viewer. Close the window independently and reopen it with `/preview`. Invalid visual values or syntax keep the last good image with a stale status. A missing program can still show up as an error while valid visuals update. Comments, keybindings and unchanged effective visuals skip capture.
+
+On one Arch host at 1280×800 the first native frame took 2.19 s. Across 60 timed saves the median was 316 ms to a published PNG and 370 ms through GTK paint, with a 389 ms paint p95. These timings include a 130 ms debounce. See [measurement details](IMPLEMENTATION_STATUS.md#live-measurements).
+
+If the viewer does not open, check the graphical session and system Python GTK bindings. `/preview` shows the private frame directory. `/refresh` retries after a failure. Check `eidolon doctor --preview` for native prerequisites. A separate `--backend simulated` session remains available. Preview settings are read when the workspace opens.
+
+### Saving and recovery
+
+Drafts cover the loaded include graph. Multiple paths to one canonical target share one draft. Includes still resolve beside their original source. New references to existing files are picked up on analysis. Creating arbitrary new destination files is outside the save workflow.
+
+Review the changed files and diagnostics. Application starts on **Cancel** and requires typing `APPLY`. Eidolon rechecks original identities, content, graph and reviewed revision, stages every replacement and creates adjacent backups. Each rename is atomic individually. The set can be interrupted. A private journal in `$XDG_STATE_HOME/eidolon/transaction.json` (default `~/.local/state/eidolon`) identifies the exact staged writes and their backups. After an interrupted save, use `/recover`, inspect the paths and type `RESTORE`. Recovery skips unrelated changes and reports unresolved files. Preserve the journal and backups until they are reconciled.
+
+Draft history is session-local. Normal shutdown removes the draft and frame directories. A hard kill can leave files under `$XDG_RUNTIME_DIR/eidolon/sessions` or the system temporary directory. Inspect and remove only abandoned session directories after checking no editor still needs them. Eidolon never auto-applies recovered data.
+
 ## Traditional CLI
 
-Direct subcommands work without Textual or tomlkit. Use `eidolon --help` for the full command list, `check -v` for individual findings or `check --json` for scripts. Checks exit with status 1 when errors are found.
+The traditional subcommands below work without Textual or tomlkit. Use `eidolon --help` for the full command list, `check -v` for individual findings or `check --json` for scripts. Checks exit with status 1 when errors are found.
 
 ```bash
 eidolon analyze ~/.config/hypr/hyprland.lua
@@ -241,7 +297,7 @@ The sandbox needs system Hyprland, hyprctl, grim, bubblewrap, GLES2 and DMA-BUF 
 
 `doctor --gpu` tests up to eight render nodes. Selection uses verified DRM character-device identity, sysfs, access, active compositor file descriptors and boot GPU information. Every genuine capture verifies real rendering. A comparison reuses the same selected node after rechecking access. For a specific node use `eidolon preview PATH --gpu /dev/dri/renderD129 --backend nested` or set `preview.gpu` to an available canonical node. This example is illustrative. The host never uses a primary card for display control. Devices are selected by capability, without vendor-specific guarantees. The current native backend has no verified software-only path.
 
-Each state runs in a fresh bubblewrap mount, PID and network namespace. A small Wayland host supplies one surface and DMA-BUF feedback. Hyprland connects only to that host. Eidolon exposes the GPU render node, system libraries, fonts and read-only device metadata. It supplies private home, temporary and runtime directories. No host Wayland socket, D-Bus session, input devices, DRM card nodes, user profiles or startup scripts are mounted. The supervisor verifies socket peer credentials, checks the virtual output and configuration, waits for three mapped windows with stable placement and focus, and runs grim against the child display. Timeouts terminate the dedicated process group. The PID namespace contains descendants. A render node still shares GPU resources and drivers with the system.
+Each one-shot state runs in a fresh bubblewrap mount, PID and network namespace. A small Wayland host supplies one surface and DMA-BUF feedback. Hyprland connects only to that host. Eidolon exposes the GPU render node, system libraries, fonts and read-only device metadata. It supplies private home, temporary and runtime directories. No host Wayland socket, D-Bus session, input devices, DRM card nodes, user profiles or startup scripts are mounted. The supervisor verifies socket peer credentials, checks the virtual output and configuration, waits for three mapped windows with stable placement and focus, and runs grim against the child display. Timeouts terminate the dedicated process group. The PID namespace contains descendants. A render node still shares GPU resources and drivers with the system.
 
 Only bounded visual literals from an explicit registry are serialized into new Lua. The sample clients receive synthetic data and an optional decoded local wallpaper. No source configuration, user Lua, executable directives, plugins or real application sessions are loaded. Choose a PNG, JPEG or WebP wallpaper up to 16 megapixels.
 
@@ -281,6 +337,8 @@ command = ""
 
 [preview]
 enabled = true
+debounce_ms = 130 # live save debounce, 50 to 2000
+live_window = true # show GTK on startup of a live workspace
 gpu = "" # automatic render-node selection
 backend = "auto"
 display = "auto" # auto, inline, viewer or text
@@ -337,13 +395,14 @@ python tools/verify-install.py
 # Optional real GPU tests on a prepared Arch x86_64 machine
 python tools/verify-install.py --arch-bundle
 python tools/verify-previews.py
+python tools/verify-live.py --repeat 50 --window
 ```
 
 The optional Textual session lives in `eidolon/tui`. Install just the UI with `python -m pip install -e '.[tui]'` in a virtual environment. Hyprland parsing lives in `eidolon/adapters/hyprland`. File transactions are in `eidolon/storage.py`, AI providers in `eidolon/ai.py`, CLI flows in `eidolon/core.py` and `eidolon/cli.py`, and image generation in `eidolon/scene.py` and `eidolon/preview.py`.
 
 ## Privacy and limits
 
-Normal use works offline without an API key. Compositor queries use read-only JSON commands. Configuration contents are never executed. AI calls require explicit enablement. Live desktop screenshots require the explicit screenshot command. Eidolon reduces risk and reports uncertainty. Review proposed settings before applying them.
+Normal use works offline without an API key. Desktop queries use read-only JSON commands. Reload is restricted to the verified private child socket. Configuration contents are never executed. AI calls require explicit enablement. Live desktop screenshots require the explicit screenshot command. Eidolon reduces risk and reports uncertainty. Review proposed settings before applying them.
 
 ## License
 

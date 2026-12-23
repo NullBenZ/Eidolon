@@ -3,6 +3,7 @@
 import json
 import os
 import resource
+import select
 import socket
 import struct
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 RUN = Path("/tmp/run")
 
 
-def verify(path, pid):
+def verify(path, pid, request=None):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(1)
         conn.connect(str(path))
@@ -22,6 +23,11 @@ def verify(path, pid):
         )
         if peer[:2] != (pid, os.getuid()):
             raise RuntimeError("Unexpected compositor socket owner")
+        if request:
+            # Send on the exact socket whose peer we checked. No instance lookup.
+            conn.sendall(request)
+            with conn.makefile("rb") as reply:
+                return reply.read(2 << 20)
 
 
 def wait(check, processes):
@@ -46,7 +52,7 @@ def identity(pid):
         return sockets[0], controls[0]
 
 
-def main(width, height, scale, transform, device):
+def main(width, height, scale, transform, device, live=False):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (32 << 20, 32 << 20))
     RUN.mkdir(mode=0o700)
@@ -72,11 +78,7 @@ def main(width, height, scale, transform, device):
     env = dict(os.environ, WAYLAND_DISPLAY=wl.name, HYPRLAND_INSTANCE_SIGNATURE=sig)
 
     def query(key):
-        verify(ipc, hypr.pid)
-        out = subprocess.check_output(
-            ["hyprctl", "-i", sig, "-j", key], env=env, timeout=2
-        )
-        return json.loads(out)
+        return json.loads(verify(ipc, hypr.pid, b"j/" + key.encode()))
 
     outputs = wait(lambda: query("monitors"), children)
     if len(outputs) != 1 or not outputs[0]["name"].startswith("WAYLAND-"):
@@ -113,23 +115,57 @@ def main(width, height, scale, transform, device):
         clients.stdin.write(b"fullscreen\n")
         clients.stdin.flush()
         wait(lambda: query("activewindow").get("fullscreen"), children)
-    previous = geometry()
-    for _ in range(12):
-        time.sleep(0.12)
-        current = geometry()
-        if (
-            len(current) == 3
-            and current == previous
-            and query("activewindow").get("title") == "Files"
-        ):
-            break
-        previous = current
-    else:
-        raise RuntimeError("Window placement or focus did not stabilize")
-    verify(wl, hypr.pid)
-    subprocess.run(
-        ["grim", "-s", scale, "-o", m["name"], "-"], env=env, check=True, timeout=4
-    )
+    deaths = [os.pidfd_open(p.pid) for p in children] if live else []
+    first = True
+    while True:
+        started = time.monotonic()
+        if not first:
+            if identity(hypr.pid) != (wl, ipc):
+                raise RuntimeError("Lost private compositor")
+            if verify(ipc, hypr.pid, b"/reload").strip() != b"ok":
+                raise RuntimeError("Child reload rejected")
+        updated = time.monotonic()
+        previous = geometry()
+        for _ in range(12):
+            time.sleep(0.12 if first else 0.065)
+            current = geometry()
+            if (
+                len(current) == 3
+                and current == previous
+                and query("activewindow").get("title") == "Files"
+            ):
+                break
+            previous = current
+        else:
+            raise RuntimeError("Window placement or focus did not stabilize")
+        if any(query("configerrors")):
+            raise RuntimeError("Child rejected visual update")
+        verify(wl, hypr.pid)
+        ready = time.monotonic()
+        image = subprocess.check_output(
+            ["grim", "-l", "1", "-s", scale, "-o", m["name"], "-"], env=env, timeout=4
+        )
+        if live:
+            info = json.dumps(
+                [
+                    sig,
+                    hypr.pid,
+                    len(image),
+                    updated - started,
+                    ready - updated,
+                    time.monotonic() - ready,
+                ]
+            ).encode()
+            sys.stdout.buffer.write(struct.pack("!I", len(info)) + info)
+        sys.stdout.buffer.write(image)
+        sys.stdout.buffer.flush()
+        if not live:
+            return
+        # Sleep until a request, parent EOF or the death of a scene process.
+        readers, _, _ = select.select([sys.stdin, *deaths], [], [])
+        if readers != [sys.stdin] or os.read(0, 1) != b"+":
+            return
+        first = False
 
 
 if __name__ == "__main__":

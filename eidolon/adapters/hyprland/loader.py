@@ -1,4 +1,4 @@
-"""Resolve source files without executing them. A draft substitutes one real path."""
+"""Resolve source files without executing them. Overlay bytes are keyed by original canonical path."""
 
 import glob
 import re
@@ -129,11 +129,15 @@ class Loader:
 
 
 def load_config(
-    path: Path | str, root: Path | str | None = None, draft: bytes | None = None
+    path: Path | str,
+    root: Path | str | None = None,
+    draft: bytes | None = None,
+    *,
+    overlays=None,
 ) -> HyprlandConfig:
     path = Path(path).expanduser().absolute()
     target = path.resolve(strict=True)
-    overlays = {target: draft} if draft is not None else {}
+    overlays = {target: draft} if draft is not None else (overlays or {})
     if root:
         candidates = [Path(root).expanduser().absolute()]
     else:

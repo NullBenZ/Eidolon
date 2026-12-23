@@ -35,6 +35,8 @@ class Editor(Section):
 
 
 class Preview(Section):
+    debounce_ms: int = Field(default=130, ge=50, le=2000)
+    live_window: bool = True
     backend: Literal["auto", "nested", "simulated", "isolated"] = "auto"
     open_image: bool = False
     enabled: bool = True

@@ -11,6 +11,8 @@ BOOLEANS = {
     "decoration.blur.ignore_opacity",
 }
 RANGES = {
+    "decoration.blur.vibrancy": (0, 1, float),
+    "decoration.blur.vibrancy_darkness": (0, 1, float),
     "general.border_size": (0, 32, int),
     "decoration.rounding": (0, 128, int),
     "decoration.rounding_power": (1, 10, float),
@@ -27,20 +29,27 @@ ENUMS = {
     "general.layout": {"dwindle", "master", "scrolling", "monocle"},
     "master.orientation": {"left", "right", "top", "bottom", "center"},
 }
+OFFSET = "decoration.shadow.offset"
 SPACING = GAPS - {"general.gaps_workspaces"}
-NESTED = BOOLEANS | COLORS | SPACING | RANGES.keys() | ENUMS.keys()
+NESTED = {OFFSET} | BOOLEANS | COLORS | SPACING | RANGES.keys() | ENUMS.keys()
 SIMULATED = NESTED - {
+    OFFSET,
+    "decoration.blur.vibrancy",
+    "decoration.blur.vibrancy_darkness",
     "decoration.fullscreen_opacity",
     "decoration.rounding_power",
     "decoration.shadow.render_power",
     "dwindle.force_split",
     "decoration.blur.ignore_opacity",
 }
-UNSUPPORTED = {"general.gaps_workspaces"}
+UNSUPPORTED = {"general.gaps_workspaces", "animations.enabled"}
 
 
 def literal(key, value):
-    if key in BOOLEANS and value.lower() in BOOL:
+    if key == OFFSET and re.fullmatch(r"-?[0-9]{1,2} +-?[0-9]{1,2}", value):
+        x, y = map(int, value.split())
+        return f"{{x={x},y={y}}}"
+    if (key in BOOLEANS or key == "animations.enabled") and value.lower() in BOOL:
         return "true" if value.lower() in {"true", "yes", "on", "1"} else "false"
     if key in RANGES:
         lo, hi, kind = RANGES[key]
@@ -69,6 +78,13 @@ def literal(key, value):
     raise ValueError(f"Unsupported or unsafe preview value for {key}")
 
 
+def assignment(key, value):
+    expr = literal(key, value)
+    for part in reversed(key.split(".")):
+        expr = "{" + part + "=" + expr + "}"
+    return "hl.config(" + expr + ")"
+
+
 def config(settings, screen, window_rules=()):
     # Only registry keys and canonical literals reach Lua. No source fragments.
     lines = [
@@ -76,10 +92,7 @@ def config(settings, screen, window_rules=()):
         "hl.config({animations={enabled=false},xwayland={enabled=false},misc={disable_watchdog_warning=true,disable_hyprland_logo=true,disable_splash_rendering=true},dwindle={force_split=2}})",
     ]
     for key in sorted(NESTED & settings.keys()):
-        expr = literal(key, settings[key])
-        for part in reversed(key.split(".")):
-            expr = "{" + part + "=" + expr + "}"
-        lines.append("hl.config(" + expr + ")")
+        lines.append(assignment(key, settings[key]))
     lines.extend(rule for value in window_rules if (rule := window_rule(value)))
     return "\n".join(lines)
 

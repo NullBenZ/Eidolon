@@ -1,8 +1,11 @@
 """Render one isolated state per PID namespace. The only output is grim's stdout."""
 
 import io
+import json
 import os
+import select
 import signal
+import struct
 import subprocess
 import tempfile
 import time
@@ -139,6 +142,23 @@ def execute(cmd, timeout, cancel=None):
         return output
 
 
+def validate_layout(layout):
+    if problem := missing():
+        raise RuntimeError(problem)
+    if len(layout) != 1:
+        raise ValueError("Nested rendering needs one enabled display")
+    screen = layout[0]
+    if screen.width < 640 or screen.height < 360:
+        raise ValueError("Need a logical workspace of at least 640x360")
+    return screen
+
+
+def prepare(folder, background):
+    for name in ("_sandbox.py", "_clients.py", "scene.py"):
+        (folder / name).write_bytes(Path(__file__).with_name(name).read_bytes())
+    background.save(folder / "wall.png")
+
+
 def render(
     settings,
     layout,
@@ -150,21 +170,13 @@ def render(
     selected=None,
     cancel=None,
 ):
-    if problem := missing():
-        raise RuntimeError(problem)
-    if len(layout) != 1:
-        raise ValueError("Nested rendering needs one enabled display")
-    screen = layout[0]
-    if screen.width < 640 or screen.height < 360:
-        raise ValueError("Need a logical workspace of at least 640x360")
+    screen = validate_layout(layout)
     with tempfile.TemporaryDirectory(prefix="eidolon-scene-", dir=sessions()) as tmp:
         folder = Path(tmp)
-        for name in ("_sandbox.py", "_clients.py", "scene.py"):
-            (folder / name).write_bytes(Path(__file__).with_name(name).read_bytes())
+        prepare(folder, background)
         if fullscreen:
             (folder / "fullscreen").touch()
         (folder / "config.lua").write_text(config(settings, screen, window_rules))
-        background.save(folder / "wall.png")
         errors = []
         deadline = time.monotonic() + timeout
         installed = native.host()
@@ -193,3 +205,106 @@ def render(
             if selected is not None and not selected:
                 selected.append(device)
             return im.convert("RGB")
+
+
+class LiveScene:
+    """One private process group. Only generated settings cross into /input."""
+
+    def __init__(self, layout, background, options, cancel):
+        self.screen = validate_layout(layout)
+        self.timeout = options.timeout
+        self.cancel = cancel
+        self.devices = gpu.candidates(options.gpu)[:8]
+        self.proc = None
+        self.identity = None
+        self.temp = tempfile.TemporaryDirectory(prefix="eidolon-scene-", dir=sessions())
+        self.folder = Path(self.temp.name)
+        prepare(self.folder, background)
+
+    def stop_process(self):
+        if self.proc:
+            self.proc.stdin.close()
+            try:
+                self.proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self.proc.wait()
+            self.proc.stdout.close()
+            self.proc = None
+
+    def close(self):
+        self.stop_process()
+        self.temp.cleanup()
+
+    def read(self, size, deadline):
+        data = bytearray()
+        while len(data) < size:
+            remaining = deadline - time.monotonic()
+            if self.cancel.is_set():
+                from concurrent.futures import CancelledError
+
+                raise CancelledError()
+            if remaining <= 0:
+                raise TimeoutError("Live capture timed out")
+            stream = self.proc.stdout
+            if select.select([stream], [], [], min(remaining, 0.1))[0]:
+                chunk = os.read(stream.fileno(), min(65536, size - len(data)))
+                if not chunk:
+                    raise RuntimeError("Private scene exited or rejected update")
+                data.extend(chunk)
+        return data
+
+    def frame(self, deadline):
+        (length,) = struct.unpack("!I", self.read(4, deadline))
+        if not 0 < length <= 1024:
+            raise ValueError("Invalid frame header")
+        sig, pid, size, update, settle, capture = json.loads(
+            self.read(length, deadline)
+        )
+        if self.identity and self.identity != (sig, pid):
+            raise RuntimeError("Private compositor identity changed")
+        self.identity = (sig, pid)
+        self.timings = {"update": update, "settle": settle, "capture": capture}
+        if not 0 < size <= 24 << 20:
+            raise ValueError("Invalid capture size")
+        data = self.read(size, deadline)
+        s = self.screen
+        with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
+            if im.size != ((s.h, s.w) if s.transform % 2 else (s.w, s.h)):
+                raise ValueError("Unexpected capture dimensions")
+            im.verify()
+        return bytes(data)
+
+    def render(self, settings, rules=()):
+        text = config(settings, self.screen, rules)
+        temp = self.folder / "next"
+        temp.write_text(text + "\nhl.config({misc={disable_autoreload=true}})\n")
+        temp.replace(self.folder / "config.lua")
+        deadline = time.monotonic() + self.timeout
+        if self.proc:
+            os.write(self.proc.stdin.fileno(), b"+")
+            return self.frame(deadline)
+        for i, device in enumerate(self.devices):
+            cmd = command(self.folder, self.screen, device)
+            self.proc = subprocess.Popen(
+                [*cmd, "live"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/bin"},
+                start_new_session=True,
+            )
+            try:
+                now = time.monotonic()
+                return self.frame(
+                    now + (deadline - now) / min(2, len(self.devices) - i)
+                )
+            except (RuntimeError, TimeoutError):
+                if i == len(self.devices) - 1:
+                    raise
+                self.stop_process()
+                self.identity = None
+        raise RuntimeError("No usable render node")

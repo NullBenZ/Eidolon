@@ -479,3 +479,111 @@ def test_backup_records_after_restore(root):
     assert {p.suffix for _, _, p in items} == {".restored", ".pre-undo"}
     for _, link, path in items:
         assert isinstance(session.inspect_backup(result, link, path), list)
+
+
+def test_live_editor_and_controls(root):
+    from eidolon.tui.editor import Editor
+
+    async def scenario(a, p):
+        await send(a, p, "/watch")
+        assert a.active().kind == "live"
+        w = a.live.work
+        await p.press("enter", "right", "shift+right")
+        await p.pause(0.24)
+        await settle(a, p)
+        assert w.analysis.cfg.effective["general.gaps_out"] == "11"
+        await p.press("ctrl+z")
+        await settle(a, p)
+        assert not w.modified
+        await p.press("ctrl+y")
+        await settle(a, p)
+        assert len(w.modified) == 1
+        await p.press("r")
+        await p.pause(0.2)
+        await settle(a, p)
+        assert not w.modified and not a.input.text
+        await p.resize_terminal(60, 20)
+        await send(a, p, "/files")
+        await p.press("enter", "enter")
+        assert isinstance(a.screen, Editor)
+        await p.press("ctrl+f", "g", "a", "p", "s", "enter", "end", "0", "ctrl+s")
+        await settle(a, p)
+        assert b"50" in w.files[root].data and b"50" not in root.read_bytes()
+        await p.press("escape")
+        await send(a, p, "/diff")
+        assert any("50" in line for line in a.reader)
+        await p.press("escape")
+        await send(a, p, "/exit")
+        await p.press("enter")
+        assert a.live
+        await send(a, p, "/stop")
+        await p.press("down", "down", "enter")
+        await settle(a, p)
+        assert a.live is None and not w.folder.exists()
+
+    settings = Settings()
+    settings.preview.enabled = False
+    run(scenario, root, settings)
+
+
+def test_live_external_and_confirmed_apply(root, monkeypatch):
+    async def scenario(a, p):
+        await send(a, p, "/watch")
+        w = a.live.work
+        f = w.files[root]
+        monkeypatch.setattr(a, "terminal", contextlib.nullcontext)
+        a.editor = "vim -n"
+
+        def edit(argv, check):
+            assert Path(argv[-1]) == f.draft and argv[0] == "vim"
+            f.draft.write_bytes(f.data.replace(b"5", b"7"))
+            return Mock(returncode=0)
+
+        with monkeypatch.context() as context:
+            context.setattr(session.subprocess, "run", edit)
+            a.external(f, None)
+        await p.pause(0.32)
+        await send(a, p, "/apply")
+        assert a.active().kind == "confirm"
+        await p.press("enter")
+        assert root.read_bytes() == f.original
+        await send(a, p, "/apply")
+        await p.press("down", "enter")
+        a.fill("APPLY")
+        await p.press("enter")
+        await settle(a, p)
+        assert a.live is None and root.read_bytes() == f.data
+        assert session.storage.backups(root)[0].read_bytes() == f.original
+
+    settings = Settings()
+    settings.preview.enabled = False
+    run(scenario, root, settings)
+
+
+def test_live_toggle_color_and_safe_discard(root):
+    root.write_text(
+        "decoration:blur:enabled = false\ngeneral:col.active_border = rgb(123456) rgb(112233) 45deg\n"
+    )
+
+    async def scenario(a, p):
+        await send(a, p, "/appearance blur")
+        await p.press("space")
+        await p.pause(0.24)
+        await settle(a, p)
+        assert a.analysis.cfg.effective["decoration.blur.enabled"] == "true"
+        await send(a, p, "/appearance general")
+        await p.press("enter", "enter", "right")
+        await p.pause(0.24)
+        await settle(a, p)
+        assert (
+            a.analysis.cfg.effective["general.col.active_border"]
+            == "rgb(133456) rgb(112233) 45deg"
+        )
+        await p.press("escape", "escape")
+        await send(a, p, "/discard")
+        await p.press("enter")
+        assert a.live and "false" in root.read_text()
+
+    settings = Settings()
+    settings.preview.enabled = False
+    run(scenario, root, settings)
