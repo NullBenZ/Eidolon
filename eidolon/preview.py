@@ -204,9 +204,11 @@ def background_image(reference):
         raise ValueError("Wallpaper too large") from None
 
 
-def generate(configs, layouts, monitors, background, options, keys):
+def generate(
+    configs, layouts, monitors, background, options, keys, *, notify=say, cancel=None
+):
     if options.backend == "isolated":
-        say(
+        notify(
             "Legacy isolated option uses simulation. Choose nested for genuine rendering.",
             "yellow",
         )
@@ -216,6 +218,13 @@ def generate(configs, layouts, monitors, background, options, keys):
             images = []
             selected = []  # Keep both comparison states on the same verified node.
             for cfg, layout in zip(configs, layouts):
+                if cancel is not None:
+                    check_cancel(cancel)
+                    notify(
+                        "Rendering original configuration"
+                        if len(configs) == 2 and not images
+                        else "Rendering preview"
+                    )
                 images.append(
                     nested.render(
                         cfg.effective,
@@ -226,6 +235,7 @@ def generate(configs, layouts, monitors, background, options, keys):
                         fullscreen="decoration.fullscreen_opacity" in keys,
                         gpu_path=selected[0] if selected else options.gpu,
                         selected=selected,
+                        **({"cancel": cancel} if cancel is not None else {}),
                     )
                 )
             return images, "COMPOSITOR RENDERED"
@@ -240,14 +250,27 @@ def generate(configs, layouts, monitors, background, options, keys):
                 raise ValueError(
                     f"UNAVAILABLE · {exc}. Run eidolon doctor --preview."
                 ) from exc
-            say(f"Nested unavailable · {exc}. Using simulation.", "yellow")
+            notify(f"Nested unavailable · {exc}. Using simulation.", "yellow")
+    if cancel is not None:
+        check_cancel(cancel)
+        notify("Rendering simulation")
     return [
         render(c, monitors, background, layout) for c, layout in zip(configs, layouts)
     ], "SIMULATED"
 
 
 def display(
-    cfg, prior, output, reference, options, monitors, *, filename=None, warnings=()
+    cfg,
+    prior,
+    output,
+    reference,
+    options,
+    monitors,
+    *,
+    filename=None,
+    warnings=(),
+    notify=say,
+    cancel=None,
 ):
     started = time.monotonic()
     keys, skipped = changes(cfg, prior)
@@ -262,7 +285,16 @@ def display(
     configs = [prior, cfg] if prior else [cfg]
     layouts = [screens(c, monitors) for c in configs]
     background = background_image(reference or options.wallpaper)
-    images, label = generate(configs, layouts, monitors, background, options, keys)
+    images, label = generate(
+        configs,
+        layouts,
+        monitors,
+        background,
+        options,
+        keys,
+        notify=notify,
+        cancel=cancel,
+    )
     if label == "COMPOSITOR RENDERED" and "decoration.fullscreen_opacity" in keys:
         skipped.update(
             keys
@@ -305,7 +337,7 @@ def display(
         and not ImageChops.difference(*images).getbbox()
     ):
         skipped.update(keys)
-        say("No visible pixel difference in this scene.", "yellow")
+        notify("No visible pixel difference in this scene.", "yellow")
     notes = [
         label
         + (
@@ -332,7 +364,7 @@ def display(
     if any(c.monitors for c in configs):
         notes.append("Virtual modes do not verify physical display support.")
     for text in notes:
-        say(text)
+        notify(text)
     if prior:
         for key in sorted(keys & visual.NESTED):
             notes.append(
@@ -340,7 +372,7 @@ def display(
             )
     else:
         for text in warnings:
-            say(text, "warning")
+            notify(text, "warning")
     notes.extend(warnings)
     for layout, title in zip(layouts, ["Before", "After"] if prior else ["After"]):
         notes.append(
@@ -351,6 +383,9 @@ def display(
                 for s in layout
             )
         )
+    if cancel is not None:
+        check_cancel(cancel)
+        notify("Writing comparison" if prior else "Writing image")
     default = output is None
     if default:
         output = Path(tempfile.mkdtemp(prefix="eidolon-", dir=cache("previews"))) / (
@@ -382,11 +417,11 @@ def display(
                     options.comparison,
                 ).encode()
             )
-    say(f"{output} · {time.monotonic() - started:.2f}s", "dim")
+    notify(f"{output} · {time.monotonic() - started:.2f}s", "dim")
     if prior:
-        say(view, "dim")
+        notify(view, "dim")
     else:
-        say(notes[-1], "dim")
+        notify(notes[-1], "dim")
     inline = None
     if options.display in {"auto", "inline"}:
         inline = viewer.thumbnails(output, (a, b) if prior else None)
@@ -409,3 +444,10 @@ def screenshot(output: Path):
         capture.chmod(0o600)
         os.link(capture, output)
     say(f"LIVE CAPTURE saved to {output}")
+
+
+def check_cancel(cancel):
+    from concurrent.futures import CancelledError
+
+    if cancel.is_set():
+        raise CancelledError()

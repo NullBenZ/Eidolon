@@ -1,0 +1,481 @@
+"""Fixture-only interaction tests. No live desktop, provider, or compositor."""
+
+import asyncio
+import contextlib
+import json
+import sys
+import threading
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from textual import events
+
+from eidolon import ai, cli, nested, storage
+from eidolon.adapters.hyprland import machine
+from eidolon.settings import Settings, load_settings
+from eidolon.tui import preferences, session
+from eidolon.tui.app import Eidolon
+from eidolon.tui.commands import COMMANDS, fuzzy
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    for name in ("CONFIG", "STATE", "CACHE", "RUNTIME"):
+        monkeypatch.setenv(
+            "XDG_" + name + ("_DIR" if name == "RUNTIME" else "_HOME"), str(tmp_path)
+        )
+    monkeypatch.setattr(machine, "query", lambda *_: None)
+    monkeypatch.setattr(
+        ai.AIProvider, "_request", lambda *_: pytest.fail("unexpected network access")
+    )
+    monkeypatch.setattr(
+        session.shutil, "which", lambda name: "/bin/kitty" if name == "kitty" else None
+    )
+
+
+@pytest.fixture
+def root(tmp_path):
+    folder = tmp_path / "hypr"
+    folder.mkdir()
+    p = folder / "hyprland.conf"
+    p.write_text("general:gaps_out = 5\nsource = ./keys.conf\n")
+    (folder / "keys.conf").write_text(
+        "exec-once = foot\nbind=SUPER,T,exec,foot\nbind=SUPER,1,workspace,1\nbind=SUPER,1,workspace,2\nunknown_setting=abc\n"
+    )
+    return p
+
+
+def run(body, root=None, settings=None, size=(80, 24)):
+    async def scenario():
+        app = Eidolon(settings or Settings(), root)
+        async with app.run_test(size=size) as pilot:
+            await settle(app, pilot)
+            await body(app, pilot)
+        assert not Path(app.tmp.name).exists()
+
+    asyncio.run(scenario())
+
+
+async def settle(app, pilot):
+    await pilot.pause(0.025)
+    while app.job:
+        await asyncio.wait_for(app.job, 5)
+    await pilot.pause(0.035)
+
+
+async def send(app, pilot, command):
+    app.fill(command)
+    await pilot.pause(0.025)
+    await pilot.press("enter")
+    await settle(app, pilot)
+
+
+def test_tty_gate(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "compatible", lambda: False)
+    assert cli.main([]) == 0
+    assert "usage:" in capsys.readouterr().out
+    assert cli.main(["tui"]) == 2
+    monkeypatch.setattr(cli, "compatible", lambda: True)
+    monkeypatch.setitem(sys.modules, "eidolon.tui.app", None)
+    assert cli.main([]) == 1
+    assert "eidolon[tui]" in capsys.readouterr().out
+
+
+def test_missing_environment():
+    async def scenario(a, p):
+        assert a.path is None and a.env[0] == "missing"
+        await p.press("enter")
+        assert "configuration" in a.active().title.lower()
+
+    run(scenario)
+
+
+def test_navigation_and_paste(root):
+    async def scenario(a, p):
+        assert a.path == root and a.focused is a.input
+        await p.press("down", "up", "slash", "c", "h", "k", "tab")
+        assert a.input.text == "/check "
+        await p.press("enter")
+        await settle(a, p)
+        assert "2 errors" in a.entries[-1][0]
+        await p.press("escape", "up")
+        assert a.input.text == "/check"
+        await p.press("ctrl+c", "f1")
+        assert a.reader and any("/model" in line for line in a.reader)
+        await p.resize_terminal(60, 20)
+        await p.press("escape")
+        a.input.post_message(events.Paste("one\r\ntwo\x1b"))
+        await p.pause()
+        assert a.input.text == "one\ntwo?"
+        await p.press("ctrl+c", "ctrl+l")
+        assert not a.entries
+
+    run(scenario)
+
+
+def test_group_fix_review_and_discard(root):
+    before = root.with_name("keys.conf").read_bytes()
+
+    async def scenario(a, p):
+        await p.press("enter")
+        await settle(a, p)
+        assert len(a.analysis.subset("warnings")) == 1
+        assert a.analysis.subset("unknown")
+        await p.press("enter")
+        assert "2 ×" in a.rows[0][0]
+        await p.press("enter", "enter")
+        await settle(a, p)
+        assert "Replace foot with kitty" in a.rows[0][0]
+        await p.press("enter", "enter")
+        await settle(a, p)
+        assert a.draft and len(a.analysis.subset("errors")) == 1
+        await p.press("enter", "ctrl+f")
+        await send(a, p, "kitty")
+        assert a.match >= 0
+        await p.press("escape", "ctrl+d")
+        assert a.active().title == "Unsaved draft"
+        await p.press("enter")
+        await send(a, p, "/discard")
+        await p.press("down", "enter")
+        assert a.draft is None
+
+    run(scenario, root)
+    assert root.with_name("keys.conf").read_bytes() == before
+
+
+def test_confirmation_apply_restore(root):
+    before = root.read_bytes()
+    settings = Settings()
+    settings.preview.auto_preview = False
+
+    async def scenario(a, p):
+        await send(a, p, "Change my gaps to 20.")
+        assert b"20" in a.draft.data
+        await send(a, p, "/edit " + str(root.with_name("keys.conf")))
+        assert a.draft.link == root
+        await send(a, p, "/apply")
+        await p.press("enter")
+        assert root.read_bytes() == before and a.draft
+        await send(a, p, "/apply")
+        await p.press("down", "enter")
+        await send(a, p, "APPLY")
+        assert b"20" in root.read_bytes() and a.draft is None
+        await send(a, p, "/undo")
+        await p.press("enter")
+        await settle(a, p)
+        assert a.draft.restore
+        await send(a, p, "/apply")
+        await p.press("down", "enter")
+        await send(a, p, "RESTORE")
+        assert root.read_bytes() == before and list(root.parent.glob("*.restored"))
+
+    run(scenario, root, settings)
+
+
+def test_editor_draft_and_conflict(root, monkeypatch):
+    settings = Settings()
+    settings.preview.auto_preview = False
+
+    def editor(argv, check):
+        path = Path(argv[-1])
+        assert path != root and path.parent != root.parent
+        path.write_text(root.read_text().replace("5", "9"))
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(session.subprocess, "run", editor)
+
+    async def scenario(a, p):
+        suspend = Mock(side_effect=contextlib.nullcontext)
+        monkeypatch.setattr(a, "suspend", suspend)
+        await send(a, p, "/edit")
+        await p.press("enter")
+        await settle(a, p)
+        assert suspend.called and a.draft and a.input.has_focus
+        root.with_name("keys.conf").write_text("# independent change")
+        with pytest.raises(ValueError, match="Conflict"):
+            a.draft.commit()
+        assert b"5" in root.read_bytes()
+
+    run(scenario, root, settings)
+
+
+def test_editor_failure(root):
+    with pytest.raises(FileNotFoundError):
+        session.editor_bytes("eidolon-no-editor-here", root, 1, root.read_bytes())
+    assert b"5" in root.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "foot -e sh",
+        "foot;echo",
+        "foot && true",
+        "foot | cat",
+        "polkit-agent",
+        "foot $VAR",
+        "foot > output",
+    ],
+)
+def test_only_simple_commands(root, cmd):
+    root.write_text("exec-once = " + cmd + "\n")
+    r = session.analyze(root)
+    assert not r.choices(r.cfg)
+
+
+def test_lua_fix_and_generated_warnings(tmp_path):
+    path = tmp_path / "hyprland.lua"
+    path.write_text(
+        'hl.bind("SUPER + T", hl.dsp.exec_cmd("foot"))\nfor i=1,4 do\n hl.bind("SUPER + "..i,hl.dsp.exec_cmd("kitty"))\n hl.bind("SUPER + "..i,hl.dsp.exec_cmd("kitty"))\nend\n'
+    )
+    r = session.analyze(path)
+    groups = list(r.index.groups(r.subset("warnings")))
+    assert len(groups) == 1 and len(groups[0][1]) == 4
+    assert len(r.choices(r.cfg)) == 1
+    assert b'"kitty"' in r.choices(r.cfg)[0][1].apply(path.read_bytes()).splitlines()[0]
+
+
+def test_fingerprint_invalidates(root):
+    def fingerprint():
+        r = session.analyze(root)
+        return r.index.fingerprint(r.subset("warnings")[0])
+
+    key = fingerprint()
+    preferences.acknowledgements(key)
+    child = root.with_name("keys.conf")
+    child.write_text("# unrelated line\n" + child.read_text())
+    assert fingerprint() in preferences.acknowledgements()
+    child.write_text(child.read_text().replace("workspace,2", "workspace,4"))
+    assert fingerprint() not in preferences.acknowledgements()
+    assert not preferences.acknowledgements(key, True)
+
+
+@pytest.mark.parametrize("theme", ["native", "light", "mono", "tokyo-night"])
+def test_settings_preserve_comments(tmp_path, theme):
+    file = tmp_path / "eidolon/config.toml"
+    file.parent.mkdir()
+    file.write_text('[ai]\napi_key_env = "MY_KEY" # comment\n')
+    settings = preferences.save(load_settings(), "ui.theme", theme)
+    assert settings.ui.theme == theme and "# comment" in file.read_text()
+    assert load_settings().ai.api_key_env == "MY_KEY"
+    with pytest.raises(ValueError):
+        preferences.save(settings, "ai.timeout", -1)
+    with pytest.raises(ValueError):
+        preferences.save(settings, "ai.base_url", "https://secret@host")
+
+
+def test_ai_safety(root, monkeypatch):
+    base = session.analyze(root)
+    settings = Settings().ai
+    with pytest.raises(ValueError):
+        session.suggest(base, settings, "change gaps")
+    settings.enabled = True
+    settings.provider = "ollama"
+    settings.model = "mock"
+    monkeypatch.setenv("EIDOLON_API_KEY", "sensitive-value")
+
+    def request(self, system, prompt):
+        assert "sensitive-value" not in prompt and "exec-once" not in prompt
+        return json.dumps({"lines": ["exec=bad"]})
+
+    monkeypatch.setattr(ai.AIProvider, "_request", request)
+    with pytest.raises(ValueError, match="rejected"):
+        session.suggest(base, settings, "change gaps sensitive-value")
+    monkeypatch.setattr(
+        ai.AIProvider, "_request", lambda *_: '{"lines":["general:gaps_out=12"]}'
+    )
+    draft, _ = session.suggest(base, settings, "change gaps")
+    assert b"12" in draft.data and b"5" in root.read_bytes()
+    assert "sensitive-value" not in session.clean("\x1b[31m sensitive-value")
+    assert "\x1b" not in session.clean("\x1b[31m")
+
+
+def test_background_cancel(root, monkeypatch):
+    calls = []
+
+    def render(analysis, draft, options, folder, cancel, progress):
+        calls.append(1)
+        assert cancel.wait(3)
+        return Path("stale"), ["SIMULATED"]
+
+    monkeypatch.setattr(session, "render", render)
+
+    async def scenario(a, p):
+        await send(a, p, "/check")
+        a.execute("preview")
+        await p.press("x", "enter", "ctrl+c")
+        await settle(a, p)
+        assert calls == [1] and a.entries[-1][0] == "Cancelled"
+        assert a.input.text == "x" and not a.active()
+
+    run(scenario, root)
+
+
+def test_preview_fallback(root, tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("failed compositor")
+
+    monkeypatch.setattr(nested, "render", fail)
+    analysis = session.analyze(root)
+    draft = session.local_request("Set gaps to 20", analysis)
+    options = Settings().preview
+    view, notes = session.render(
+        draft.analysis, draft, options, tmp_path, threading.Event(), lambda _: None
+    )
+    assert view.exists() and "SIMULATED" in view.read_text()
+    assert any("failed compositor" in n for n in notes)
+    options.backend = "nested"
+    with pytest.raises(ValueError, match="UNAVAILABLE"):
+        session.render(
+            draft.analysis, draft, options, tmp_path, threading.Event(), lambda _: None
+        )
+
+
+def test_cancel_nested():
+    event = threading.Event()
+    event.set()
+    from concurrent.futures import CancelledError
+
+    with pytest.raises(CancelledError):
+        nested.execute(["/usr/bin/sleep", "2"], 4, event)
+
+
+def test_backup_review_conflict(root):
+    backup = storage.backup_file(root)
+    root.write_text("general:gaps_out=10")
+    draft = session.Draft(session.analyze(root), root, backup.read_bytes(), backup)
+    backup.write_text("changed")
+    with pytest.raises(ValueError, match="Conflict"):
+        draft.commit()
+
+
+def test_no_markup_or_terminal_commands(root):
+    async def scenario(a, p):
+        a.note("[red]text[/red]\x1b]0;bad\x07")
+        assert "[red]" in a.entries[-1][0] and "\x1b" not in a.entries[-1][0]
+        root.write_bytes(b"\xff")
+        await send(a, p, "/check")
+        assert "UTF-8" in a.entries[-1][0]
+
+    run(scenario, root)
+
+
+def test_fuzzy_registry():
+    assert fuzzy("cvg", list(COMMANDS.items()))[0][0] == "coverage"
+
+
+def test_model_and_settings_navigation(root):
+    async def scenario(a, p):
+        await send(a, p, "/model")
+        await p.press("down", "enter", "up", "up", "enter")
+        await settle(a, p)
+        assert (
+            load_settings().ai.provider == "ollama" and not load_settings().ai.enabled
+        )
+        await send(a, p, "/theme")
+        await p.press("down", "down", "enter")
+        await settle(a, p)
+        assert load_settings().ui.theme == "light" and a.theme == "textual-light"
+
+    run(scenario, root)
+
+
+def test_ui_cancels_ai_result(root, monkeypatch):
+    settings = Settings()
+    settings.ai.enabled = True
+    settings.ai.provider = "ollama"
+    settings.ai.model = "mock"
+    started = threading.Event()
+    finish = threading.Event()
+
+    def respond(*args):
+        started.set()
+        finish.wait(2)
+        return '{"lines":["general:gaps_out=14"]}'
+
+    monkeypatch.setattr(ai.AIProvider, "_request", respond)
+
+    async def scenario(a, p):
+        await send(a, p, "/suggest adjust gaps gently")
+        assert not started.is_set()
+        await p.press("down", "enter")
+        await p.pause(0.05)
+        assert started.is_set()
+        await p.press("ctrl+c")
+        finish.set()
+        await settle(a, p)
+        assert not a.draft and a.entries[-1][0] == "Cancelled"
+        assert list(a.history) == ["/suggest"]
+
+    run(scenario, root, settings)
+
+
+def test_suspended_preview_cleanup(root, monkeypatch):
+    from eidolon import viewer
+
+    cleared = []
+    monkeypatch.setattr(viewer, "kitty", lambda: True)
+    monkeypatch.setattr(viewer, "thumbnails", lambda *_: [23])
+    monkeypatch.setattr(viewer, "clear", cleared.extend)
+    monkeypatch.setattr(
+        "builtins.input", lambda _: (_ for _ in ()).throw(KeyboardInterrupt())
+    )
+    monkeypatch.setattr(
+        session, "render", lambda *_: (root.with_suffix(".png"), ["SIMULATED"])
+    )
+
+    async def scenario(a, p):
+        monkeypatch.setattr(a, "suspend", contextlib.nullcontext)
+        await send(a, p, "/preview")
+        await p.press("enter")
+        assert cleared == [23] and a.input.has_focus
+
+    run(scenario, root)
+
+
+@pytest.mark.parametrize(
+    "width,height", [(60, 20), (80, 24), (100, 30), (120, 40), (160, 50)]
+)
+def test_resize_keeps_composer_visible(root, width, height):
+    async def scenario(a, p):
+        for i in range(30):
+            a.note("entry " + str(i))
+        await p.resize_terminal(width, height)
+        await p.pause(0.1)
+        assert a.input.region.bottom < height and a.state.region.bottom == height
+        assert a.scroll.scroll_y == a.scroll.max_scroll_y
+
+    run(scenario, root)
+
+
+def test_failed_save_retains_draft(root, monkeypatch):
+    settings = Settings()
+    settings.preview.auto_preview = False
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(storage, "replace", fail)
+
+    async def scenario(a, p):
+        await send(a, p, "set gaps to 12")
+        await send(a, p, "/apply")
+        await p.press("down", "enter")
+        await send(a, p, "APPLY")
+        assert a.draft and a.entries[-1][0] == "disk full"
+
+    run(scenario, root, settings)
+    assert b"5" in root.read_bytes()
+
+
+def test_backup_records_after_restore(root):
+    storage.backup_file(root)
+    root.write_text("general:gaps_out=17")
+    storage.undo(root)
+    result = session.analyze(root)
+    assert not session.history(result.cfg.files)
+    items = session.history(result.cfg.files, records=True)
+    assert {p.suffix for _, _, p in items} == {".restored", ".pre-undo"}
+    for _, link, path in items:
+        assert isinstance(session.inspect_backup(result, link, path), list)

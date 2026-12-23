@@ -390,3 +390,35 @@ def changes_to_ai_items(changes):
             }
         )
     return items[:32]
+
+
+def local_models(settings):
+    """Explicit loopback discovery only, without credentials or proxy settings."""
+    from urllib.parse import urlsplit
+
+    provider = get_provider(settings)
+    if (
+        not settings.enabled
+        or settings.provider not in {"ollama", "openai-compatible"}
+        or urlsplit(provider.base).hostname not in {"localhost", "127.0.0.1", "::1"}
+    ):
+        raise ValueError("Enable a loopback Ollama or compatible endpoint first.")
+    if httpx is None:
+        raise ValueError("Install eidolon[ai] first.")
+    ollama = settings.provider == "ollama"
+    try:
+        response = httpx.get(
+            provider.base + ("/api/tags" if ollama else "/models"),
+            timeout=settings.timeout,
+            trust_env=False,
+        )
+        response.raise_for_status()
+        models = response.json()["models" if ollama else "data"]
+        names = [item["name" if ollama else "id"] for item in models[:200]]
+        return [
+            name
+            for name in names
+            if isinstance(name, str) and name.isprintable() and len(name) < 150
+        ]
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, RecursionError):
+        raise ValueError("Local model discovery failed.") from None

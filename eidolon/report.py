@@ -9,6 +9,7 @@ from rich.text import Text
 
 from .adapters.hyprland.comparator import compact, issues
 from .adapters.hyprland.geometry import screen
+from .diagnostics import safe_text
 
 ROLES = [
     "text",
@@ -23,6 +24,7 @@ ROLES = [
     "muted",
 ]
 PALETTES = {
+    "mono": "default " * 10,
     "tokyo-night": "#C0CAF5 #A9B1D6 #7AA2F7 #A9B1D6 #7DCFFF #9ECE6A #E0AF68 #F7768E #BB9AF7 #787C99",
     "native": "default default blue default cyan green yellow red magenta bright_black",
     "light": "#25324a #414f68 #194dad #54627c #006781 #32652a #855600 #a92f51 #653598 #636e86",
@@ -43,7 +45,7 @@ def configure(theme="tokyo-night", no_color=False):
     global console, colors
     colors = dict(zip(ROLES, PALETTES[theme].split()))
     console = Console(
-        highlight=False, markup=False, no_color=no_color or "NO_COLOR" in os.environ
+        highlight=False, markup=False, no_color=no_color or theme=="mono" or "NO_COLOR" in os.environ
     )
 
 
@@ -57,11 +59,7 @@ def compact_path(path):
 
 
 def say(value, style=None):
-    text = re.sub(
-        r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]",
-        "?",
-        str(value).encode("utf-8", "replace").decode(),
-    )
+    text = safe_text(value)
     console.print(
         Text(text, style=colors.get(ALIASES.get(style, style), colors["text"]))
     )

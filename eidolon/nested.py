@@ -94,7 +94,7 @@ def command(folder, screen, device, folder_host=None):
     ]
 
 
-def execute(cmd, timeout):
+def execute(cmd, timeout, cancel=None):
     with subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -104,7 +104,22 @@ def execute(cmd, timeout):
         start_new_session=True,
     ) as proc:
         try:
-            output, log = proc.communicate(timeout=timeout)
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancel is not None and cancel.is_set():
+                    from concurrent.futures import CancelledError
+
+                    raise CancelledError()
+                try:
+                    output, log = proc.communicate(
+                        timeout=min(0.15, deadline - time.monotonic())
+                        if cancel is not None
+                        else timeout
+                    )
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel is None or time.monotonic() >= deadline:
+                        raise
         except BaseException as exc:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -133,6 +148,7 @@ def render(
     fullscreen=False,
     gpu_path="",
     selected=None,
+    cancel=None,
 ):
     if problem := missing():
         raise RuntimeError(problem)
@@ -161,6 +177,7 @@ def render(
                 data = execute(
                     command(folder, screen, device, installed),
                     remaining / min(2, len(devices) - i),
+                    **({"cancel": cancel} if cancel is not None else {}),
                 )
                 break
             except (RuntimeError, TimeoutError) as exc:

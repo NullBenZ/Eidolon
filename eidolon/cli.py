@@ -1,7 +1,9 @@
 import argparse
 import json
+import os
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from contextlib import ExitStack
@@ -11,6 +13,7 @@ from . import capabilities, core, gpu, native
 from .adapters.hyprland import machine, run_checks, schema
 from .adapters.hyprland.comparator import compact
 from .adapters.hyprland.loader import load_config
+from .diagnostics import Diagnostics
 from .report import compact_path, configure, say, show_finding, summary, unique
 from .settings import load_settings
 
@@ -41,7 +44,23 @@ def analyze(args):
     else:
         say(f"Root · {compact_path(cfg.root)}")
         summary(cfg, findings)
+        diagnostics = Diagnostics(cfg)
+        grouped = {}
+        if not args.verbose:
+            for title, members in diagnostics.groups(findings):
+                if len(members) > 1 and members[0].rule_id in {"HYP-001", "HYP-005"}:
+                    for member in members:
+                        grouped[id(member)] = (title, members)
         for f in unique(findings):
+            if id(f) in grouped:
+                title, members = grouped[id(f)]
+                if f is members[0]:
+                    say(
+                        f"{f.severity.value} · {title} × {len(members)} · {compact_path(f.source)}:{f.line_number}",
+                        f.severity.value.lower(),
+                    )
+                    say(f.recommendation)
+                continue
             if (
                 args.verbose
                 or f.severity != "INFO"
@@ -61,8 +80,11 @@ def arguments(argv):
         prog="eidolon",
         description="EIDOLON: A Linux config impact analyzer. See the consequences before you commit the change.",
     )
-    verbs = parser.add_subparsers(dest="command", required=True)
+    if (not argv or argv == ["--no-color"]) and compatible():
+        argv = ["tui", *argv]
+    verbs = parser.add_subparsers(dest="command")
     for cmd, help_text in {
+        "tui": "Start an interactive configuration session",
         "analyze": "Inspect the configuration graph",
         "check": "Show problems only",
         "edit": "Review a temporary draft",
@@ -78,7 +100,11 @@ def arguments(argv):
         p.add_argument(
             "--no-color", action="store_true", help="Disable terminal colors"
         )
-        if cmd == "setup":
+        if cmd == "tui":
+            p.add_argument("path", nargs="?")
+            p.add_argument("--root")
+            p.add_argument("--editor")
+        elif cmd == "setup":
             p.add_argument("component", nargs="?", choices=["native"])
             group = p.add_mutually_exclusive_group()
             for option in ("check", "rebuild", "clean"):
@@ -181,7 +207,18 @@ def arguments(argv):
                 type=Path,
                 help="New PNG path, also saves individual images and HTML for comparisons",
             )
+    if not argv or argv == ["--no-color"]:
+        parser.print_help()
+        return None
     return parser.parse_args(argv)
+
+
+def compatible():
+    return (
+        sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and os.getenv("TERM", "") not in {"", "dumb", "unknown"}
+    )
 
 
 def main(argv=None):
@@ -198,10 +235,27 @@ def main(argv=None):
 
 
 def run(argv):
-    args = arguments(argv)
+    args = arguments(sys.argv[1:] if argv is None else argv)
+    if args is None:
+        return 0
     cmd = args.command
     configure(no_color=args.no_color)
     try:
+        if cmd == "tui":
+            if not compatible():
+                say("Interactive mode needs a terminal. Try eidolon --help.")
+                return 2
+            try:
+                from .tui.app import Eidolon
+            except ImportError:
+                say(
+                    "Interactive mode needs eidolon[tui]. Try ./install.sh standard or eidolon --help."
+                )
+                return 1
+            Eidolon(
+                load_settings(), args.path or args.root, args.editor, args.no_color
+            ).run()
+            return 0
         if cmd == "setup":
             if not args.component:
                 if args.rebuild or args.clean or args.arch_bundle:

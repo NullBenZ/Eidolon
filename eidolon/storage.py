@@ -112,27 +112,39 @@ def replace(
         Path(tmp).unlink(missing_ok=True)
 
 
-def undo(link: Path) -> Path:
-    path = link.resolve(strict=True)
-    check_writable(path)
+def backups(path: Path, suffix="bak"):
     if path.name.endswith(".bak"):
         raise ValueError("Pass the original file path")
-    pattern = re.compile(re.escape(path.name) + r"\.(\d{1,20}(?:_\d{1,20}){0,2})\.bak")
+    pattern = re.compile(re.escape(path.name) + r"\.(\d{1,20}(?:_\d{1,20}){0,2})\." + re.escape(suffix))
     candidates = {
         tuple(map(int, m[1].split("_"))): f
         for f in path.parent.iterdir()
         if (m := pattern.fullmatch(f.name)) and not f.is_symlink() and f.is_file()
     }
+    return [candidates[key] for key in sorted(candidates, reverse=True)]
+
+
+def undo(link: Path, selected=None, reviewed=None, validate=None) -> Path:
+    path = link.resolve(strict=True)
+    check_writable(path)
+    candidates = backups(path)
     if not candidates:
         raise ValueError("Nothing left to undo")
-    latest = candidates[max(candidates)]
+    latest = selected or candidates[0]
+    if latest not in candidates:
+        raise ValueError("Conflict. Backup unavailable.")
     restored = latest.with_suffix(".restored")
     if restored.exists() or restored.is_symlink():
         raise ValueError(f"Restore history conflict at {restored}")
     original = read_config(path)
     previous = read_config(latest)
 
+    if reviewed is not None and reviewed != (path, original, previous):
+        raise ValueError("Conflict. Reviewed files changed.")
+
     def verify():
+        if validate:
+            validate()
         if (
             link.resolve(strict=True) != path
             or latest.is_symlink()

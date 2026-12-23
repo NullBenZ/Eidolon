@@ -19,7 +19,7 @@ python=${PYTHON:-python3}
 case $mode in
     minimal) spec=. ;;
     dev) spec='.[dev]' ;;
-    *) spec='.[ai]' ;;
+    *) spec='.[ai,tui]' ;;
 esac
 base=${XDG_DATA_HOME:-"$HOME/.local/share"}/eidolon
 target=$base/venv

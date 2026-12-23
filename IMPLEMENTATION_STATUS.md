@@ -1,4 +1,25 @@
-# Phase 3 implementation status
+# Phase 3.6 implementation status
+
+## Interactive terminal
+
+The optional Textual app supports keyboard navigation, slash completion, a bounded transcript and composer, file and diagnostic inspection, local corrections, editor suspension, one-file draft review, isolated previews, settings, optional provider requests and backup recovery. Traditional subcommands keep the existing CLI. Minimal installation does not require the UI dependencies.
+
+- `tui/shell.py` owns layout, input, scrolling, terminal suspension and a serialized background worker. `tui/commands.py` supplies the menu and help registry. `tui/app.py` connects selections to operations.
+- `tui/session.py` uses the existing loader, schema, checks, comparator, coverage, proposals and preview backend. `core.commit` is the shared save and dependency verification path. The storage layer also checks the selected backup against reviewed bytes.
+- `diagnostics.py` groups compact engine findings without changing JSON results. The observed Lua graph had 23 shortcut warnings, including 10 workspace shortcuts from shared origins, 9 media or brightness shortcuts and 4 other shortcuts. No finding was removed from the count.
+- `tui/preferences.py` edits the existing TOML document and keeps acknowledgement hashes in XDG state. AI and preview preferences share the CLI models. The TUI never enables AI automatically.
+
+### Verification and boundaries
+
+The original 235 tests passed on the host before development. The final host run passed all 272 tests, including 37 new ones. Ruff, package builds, pip checks, two minimal installs and a fresh wheel installation with the AI and terminal extras passed. A clean-wheel PTY check verified terminal restoration on Ctrl+D and SIGTERM. The UI suite uses temporary configuration trees, mocked providers, controlled failures and Textual Pilot. A real pseudo-terminal journey on Arch with Hyprland 0.57.2 used a temporary two-file fixture, grouped missing programs, a staged correction, Vim, a genuine isolated before/after comparison, discard, coverage, theme selection and diagnostics. The separate apply, backup and restore tests also use temporary files. [Rendered captures](docs/terminal/) are from Textual with synthetic configuration data.
+
+A PTY measurement from process start through the first home prompt took 0.59 seconds, including terminal emulation. The next three idle seconds used no measurable process CPU time at the resolution of /proc. Filtering the 26-command registry for `cvg` averaged 13 microseconds over 10,000 calls, excluding rendering. These are observations on one host.
+
+The session supports one active draft. A metadata lookup can only explain options present in the attached schema. Natural-language local transformations recognize a small set of numeric visual requests. AI proposals remain limited to allowed Hyprlang visual and monitor literals. External providers were not contacted. Kitty protocol guards and cleanup were tested with mocks. A real Kitty display and additional hardware still need verification. The serialized worker waits for synchronous reads and network timeouts when cancelling. Header detection performs no rendering test and does not cache a successful GPU probe across launches.
+
+Live watching, automatic rollback, LSP support, new adapters and AUR publication remain future work.
+
+## Phase 3 native and analysis evidence
 
 The native route and static frontends have been exercised on one Arch Linux x86_64 host. Coverage measures the records the scanner observed. It cannot count everything a dynamic program might register.
 

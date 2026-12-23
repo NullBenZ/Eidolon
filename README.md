@@ -13,6 +13,7 @@ git clone https://github.com/NullBenZ/Eidolon.git
 cd Eidolon
 ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
+eidolon
 eidolon doctor
 eidolon check
 ```
@@ -22,10 +23,10 @@ The export affects the current shell only. Skip it when the directory is already
 | Command | What it installs |
 | --- | --- |
 | `./install.sh minimal` | Static analysis, editing, undo, Pillow simulation and offline comparisons |
-| `./install.sh standard` | Default mode. Adds HTTP client support for optional AI |
+| `./install.sh standard` | Default mode. Adds the terminal UI and HTTP client for optional AI |
 | `./install.sh full` | Standard plus a system-linked native host build and real capture probe |
 | `./install.sh full --arch-bundle` | Full with a signed private wlroots and libliftoff build on Arch x86_64 |
-| `./install.sh dev` | Editable package, AI client, tests, Ruff and build tools |
+| `./install.sh dev` | Editable package, terminal UI, AI client, tests, Ruff and build tools |
 
 Use `--dry-run` to check the target without writing or `--non-interactive` for automation. Set `PYTHON` to choose the interpreter. Repeating the installer reuses the managed environment and skips unchanged installations. Installing minimal over standard leaves previously installed optional packages in place. For an independent minimal installation, `pipx install .` is another option. Run `eidolon setup --check` for the dependency inventory. Analysis works without a Hyprland session.
 
@@ -44,7 +45,58 @@ Omit `--arch-bundle` with compatible system development files. The old environme
 
 Run `eidolon setup native --clean` to remove verified managed builds. It leaves modified and unrelated files, the old environment and cache intact. For pipx use `pipx uninstall eidolon`. For the script, remove only its symlink `~/.local/bin/eidolon` after checking `readlink`, then its marked `${XDG_DATA_HOME:-$HOME/.local/share}/eidolon/venv`. Optional downloads and requested images are under `${XDG_CACHE_HOME:-$HOME/.cache}/eidolon`. Preserve any desired exports before clearing the cache. Settings and adjacent file backups are independent of uninstallation.
 
-## Everyday commands
+## Interactive mode
+
+Run `eidolon` in a terminal, or start with `eidolon tui PATH` to choose a configuration. The header reports the installed version, detected root, editor and preview prerequisites. “Native host · untested” is an installation check. Only a successful isolated capture earns the compositor-rendered label. Startup never contacts a provider or launches a compositor.
+
+![Eidolon home in an 80 by 24 terminal](docs/terminal/home-80x24.png)
+
+Select **Check configuration**. Open an error, expand a group and inspect the actual source line. **Evidence and advice** shows confidence, the rule, recommendations and related declarations. Repeated shortcuts can run multiple actions. Eidolon keeps press and release handlers and submaps distinct. Acknowledging an ambiguous warning leaves the original counts and safety checks intact. **Ignore this session** expires on exit. Persistent acknowledgements store hashes under `$XDG_STATE_HOME/eidolon` (default `~/.local/state/eidolon`). Changed declarations or evidence can bring a warning back. Use `/acknowledged` to restore it. Errors always remain visible.
+
+| Key | In the session |
+| --- | --- |
+| ↑ ↓, Enter | Move and select. In the composer, recall slash commands or submit input. |
+| /, Tab, Esc | Search commands, complete a name, dismiss a list or go back |
+| F1 or ? | Open keyboard and command help from an empty composer |
+| Home, End, Ctrl+← or Ctrl+→ | Move within input |
+| Ctrl+J | Insert a line break. Bracketed paste also preserves newlines. |
+| Ctrl+R, PgUp, PgDn | Recall a command, scroll through previous output |
+| Ctrl+F, Enter | Search a diff or report, advance to the next match. Use ← and → for long lines. |
+| Ctrl+C, Ctrl+L | Cancel input or work, clear visible history |
+| Ctrl+D | Exit from empty input. Pending drafts offer review or discard. |
+
+### Session commands
+
+| Task | Commands |
+| --- | --- |
+| Analyze and inspect | `/check`, `/analyze [PATH]`, `/errors`, `/warnings`, `/unknown`, `/acknowledged`, `/explain [SETTING]`, `/coverage` |
+| Prepare changes | `/edit [PATH]`, `/fix`, `/suggest [REQUEST]`, `/preview [PATH]` |
+| Review a pending draft | `/review`, `/diff`, `/apply`, `/discard` |
+| Browse and recover | `/history`, `/undo` |
+| Configure or troubleshoot | `/settings`, `/theme`, `/model`, `/doctor` |
+| Navigate | `/home`, `/help`, `/clear`, `/exit` |
+
+Type a path literally after a space, including spaces in filenames. Run `/check` to refresh after an external edit. The file picker searches the loaded include graph. It shows errors and warnings, parent files and links. Use `eidolon tui --editor 'vim -Nu NONE'` to override the configured editor. Eidolon suspends the interface during editing. The editor receives a private copy of one file. Select **Edit again** to keep working on the same draft.
+
+Try `set rounding to 12` or `change my gaps to 20` (outer gaps). These requests use local literal transformations, including supported existing Lua literals. Missing program fixes offer installed alternatives for simple standalone commands. Commands with arguments, shell syntax or indirect values need manual review. No packages are installed. Every staged change runs the analyzer again.
+
+![A temporary gaps change under review](docs/terminal/review-100x30.png)
+
+Choose **View raw diff** or **Preview changes**. Auto preview can be disabled under **Settings → Preview**. The backend label distinguishes simulation and genuine screenshots. **Rendering details** lists omissions. Use the offline HTML comparison or individual PNGs. Kitty display temporarily suspends the session and clears its image IDs on return. Save the HTML before exiting unless preview retention is enabled. Ctrl+C stops the private compositor. Other in-flight synchronous work can take until completion or timeout to release its worker. Cancelled results are ignored.
+
+Applying requires a separate confirmation with Cancel selected first, then typing `APPLY`. A backup restoration requires `RESTORE`. The target and included files are checked again at save time. History also shows consumed backups and pre-undo records for inspection. Discarding a draft leaves the live files untouched.
+
+Use `/model` to choose the provider, model, endpoint, timeout and **name** of the key environment variable. Check the endpoint before enabling AI. Test the connection explicitly or discover models on a loopback Ollama or OpenAI-compatible server. For other visual requests, enabled AI can propose restricted Hyprlang changes after a send confirmation. Rule explanations are labeled unverified. Neither action sends screenshots. The session retains up to 200 transcript entries and 100 slash command names in memory. It writes no prompt history. The interactive JSON export omits values and source text.
+
+Use `/theme` for Midnight, terminal-native, light or monochrome colors. **Settings → Appearance** also offers automatic, truecolor, 256-color and basic ANSI modes, compact review and mascot controls. `NO_COLOR` and `eidolon tui --no-color` take precedence. Reset individual settings in their value menus. A default root takes effect on the next launch.
+
+If bare `eidolon` prints help, check that both input and output are terminals and that `TERM` is set to a usable terminal type. For a minimal installation, install the `tui` extra or run `./install.sh standard`. If root discovery is ambiguous use `/analyze`. If the editor returns too soon, configure its wait flag. Use `/doctor` for dependencies and `eidolon doctor --preview` for an explicit capture test.
+
+[More rendered terminal captures](docs/terminal/) cover the picker, grouped findings, diff, settings, preview, backups and exit prompt. All examples use a temporary test configuration.
+
+## Traditional CLI
+
+Direct subcommands work without Textual or tomlkit. Use `eidolon --help` for the full command list, `check -v` for individual findings or `check --json` for scripts. Checks exit with status 1 when errors are found.
 
 ```bash
 eidolon analyze ~/.config/hypr/hyprland.lua
@@ -240,7 +292,16 @@ timeout = 15
 wallpaper = ""
 
 [ui]
-theme = "tokyo-night" # tokyo-night, native or light
+theme = "tokyo-night" # Midnight, also native, light or mono
+color = "auto" # auto, truecolor, 256, ansi, mono
+root = ""
+startup = "home" # home, check, composer
+confirm_exit = false
+mascot = true
+animations = true
+group = true
+detail = "compact" # compact or detailed
+show_acknowledged = false
 compact = true
 show_existing_issues = false
 ```
@@ -278,7 +339,7 @@ python tools/verify-install.py --arch-bundle
 python tools/verify-previews.py
 ```
 
-Hyprland parsing lives in `eidolon/adapters/hyprland`. File transactions are in `eidolon/storage.py`, AI providers in `eidolon/ai.py`, CLI flows in `eidolon/core.py` and `eidolon/cli.py`, and image generation in `eidolon/scene.py` and `eidolon/preview.py`.
+The optional Textual session lives in `eidolon/tui`. Install just the UI with `python -m pip install -e '.[tui]'` in a virtual environment. Hyprland parsing lives in `eidolon/adapters/hyprland`. File transactions are in `eidolon/storage.py`, AI providers in `eidolon/ai.py`, CLI flows in `eidolon/core.py` and `eidolon/cli.py`, and image generation in `eidolon/scene.py` and `eidolon/preview.py`.
 
 ## Privacy and limits
 

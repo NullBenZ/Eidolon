@@ -122,6 +122,8 @@ def alternatives(old, new, path, data, findings, monitors):
         monitor = s.category == "Monitor"
         ids = rules.get((s.file, s.line_number, s.setting), set())
         key = s.setting
+        if "HYP-005" in ids:
+            fixes.extend(executable_fixes(s, data))
         if (
             not ids.intersection(
                 {"HYP-004", "HYP-MODE", "HYP-SCALE", "HYP-003", "HYP-VALUE"}
@@ -241,3 +243,81 @@ def alternatives(old, new, path, data, findings, monitors):
     for fix in fixes:
         distinct.setdefault((fix.start, fix.end, fix.replacement), fix)
     return list(distinct.values())
+
+
+APPLICATIONS = (
+    ("kitty", "alacritty", "foot", "wezterm"),
+    ("code", "code-oss", "codium", "nvim"),
+    ("dolphin", "thunar", "nautilus"),
+)
+
+
+def executable_fixes(item, data):
+    """Only a single directly written program, with no shell or arguments."""
+    import shutil
+
+    name = getattr(item, "command", getattr(item, "arg", ""))
+    family = next((group for group in APPLICATIONS if name in group), ())
+    if not family or item.dependencies or item.unresolved or item.start_byte is None:
+        return []
+    raw = data[item.start_byte : item.end_byte]
+    if raw != item.raw_line.encode() or b"\n" in raw:
+        return []
+    literal = re.escape(name.encode())
+    if item.file.endswith(".lua"):
+        matches = list(
+            re.finditer(
+                rb"""\bhl\.(?:dsp\.)?exec_cmd\s*\(\s*(["'])("""
+                + literal
+                + rb""")\1\s*\)""",
+                raw,
+            )
+        )
+        if len(matches) != 1 or raw.count(name.encode()) != 1 or b"--" in raw:
+            return []
+        start = matches[0].start(2)
+    else:
+        match = re.fullmatch(
+            rb"\s*(?:exec(?:-once)?\s*=|bind\w*\s*=[^#;\n]*,\s*execr?\s*,)\s*("
+            + literal
+            + rb")\s*(?:#.*)?",
+            raw,
+        )
+        if not match:
+            return []
+        start = match.start(1)
+    offset = item.start_byte + start
+    return [
+        Fix(
+            f"Replace {name} with {app}",
+            offset,
+            offset + len(name),
+            name.encode(),
+            app.encode(),
+        )
+        for app in family
+        if app != name and shutil.which(app)
+    ]
+
+
+def literal_change(item, data, value):
+    if (
+        item.dependencies
+        or item.unresolved
+        or item.overridden
+        or item.start_byte is None
+        or validate(item.setting, value) != ""
+    ):
+        raise ValueError("No safe literal replacement. Use /edit.")
+    raw = data[item.start_byte : item.end_byte]
+    field = spans(raw, False, item.file.endswith(".lua")).get("value")
+    if not field or raw != item.raw_line.encode():
+        raise ValueError("Edit this declaration manually with /edit.")
+    start, end = field
+    return Fix(
+        item.setting,
+        item.start_byte + start,
+        item.start_byte + end,
+        raw[start:end],
+        value.encode(),
+    )

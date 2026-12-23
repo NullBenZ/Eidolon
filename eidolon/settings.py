@@ -48,7 +48,16 @@ class Preview(Section):
 
 
 class UI(Section):
-    theme: Literal["tokyo-night", "native", "light"] = "tokyo-night"
+    root: str = ""
+    startup: Literal["home", "check", "composer"] = "home"
+    confirm_exit: bool = False
+    mascot: bool = True
+    animations: bool = True
+    color: Literal["auto", "truecolor", "256", "ansi", "mono"] = "auto"
+    detail: Literal["compact", "detailed"] = "compact"
+    group: bool = True
+    show_acknowledged: bool = False
+    theme: Literal["tokyo-night", "native", "light", "mono"] = "tokyo-night"
     compact: bool = True
     show_existing_issues: bool = False
 

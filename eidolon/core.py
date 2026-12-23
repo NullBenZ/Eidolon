@@ -445,17 +445,7 @@ def handle_edit(
                 say("Changes discarded.")
                 return
 
-            def verify(data=data, new=new):
-                if (
-                    link.resolve() != path
-                    or snapshot(load_config(link, old.root)) != snapshot(old)
-                    or snapshot(load_config(link, old.root, data)) != snapshot(new)
-                ):
-                    raise ValueError(
-                        "Conflict. Target or dependencies changed after review."
-                    )
-
-            backup = storage.replace(path, data, original, verify)
+            backup = commit(link, path, original, data, old, new)
             say(f"Applied. Backup saved to {backup}", "green")
             return
 
@@ -479,3 +469,17 @@ def handle_doctor(
     from .capabilities import doctor
 
     return doctor(settings or Settings(), test_preview, test_gpu, as_json, test_ai)
+
+
+def commit(link, path, original, data, old, new, restore=None):
+    def verify():
+        if (
+            link.resolve() != path
+            or snapshot(load_config(link, old.root)) != snapshot(old)
+            or snapshot(load_config(link, old.root, data)) != snapshot(new)
+        ):
+            raise ValueError("Conflict. Target or dependencies changed after review.")
+
+    if restore is not None:
+        return storage.undo(link, restore, (path, original, data), verify)
+    return storage.replace(path, data, original, verify)
