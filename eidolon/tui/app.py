@@ -277,11 +277,14 @@ class Eidolon(LiveShell):
         )
 
     def acknowledged(self):
+        keys = self.ignored | self.saved
+        if not keys:
+            return []
         return [
             f
             for f in self.analysis.findings
             if f.severity != "ERROR"
-            and self.analysis.index.fingerprint(f) in self.ignored | self.saved
+            and self.analysis.index.fingerprint(f) in keys
         ]
 
     def inspect_group(self, kind):
@@ -290,12 +293,13 @@ class Eidolon(LiveShell):
         findings = ack if kind == "acknowledged" else r.subset(kind)
         rows = []
         if kind != "acknowledged" and not self.settings.ui.show_acknowledged:
-            visible = [f for f in findings if f not in ack]
+            hidden = {id(f) for f in ack}
+            visible = [f for f in findings if id(f) not in hidden]
             if len(visible) < len(findings):
                 rows.append(
                     (
                         f"Acknowledged · {len(findings) - len(visible)}",
-                        partial(self.members, [f for f in findings if f in ack]),
+                        partial(self.members, [f for f in findings if id(f) in hidden]),
                     )
                 )
             findings = visible
@@ -963,37 +967,34 @@ class Eidolon(LiveShell):
                 self.execute("warnings" if "bind" in text.lower() else "errors")
             return
 
+        def proposal(result):
+            draft, explanation = result
+            self.note("AI proposal · unverified · " + explanation, "interactive")
+            self.staged(draft)
+
+        def send():
+            self.start(
+                "Requesting proposal",
+                lambda: session.suggest(self.base, self.settings.ai, text),
+                proposal,
+            )
+
+        def local(draft):
+            if draft:
+                self.staged(draft)
+            elif self.settings.ai.enabled:
+                self.confirm(
+                    "Send request and supported values?",
+                    "Send to " + self.settings.ai.provider,
+                    send,
+                )
+            else:
+                self.note(
+                    "AI off · /model to configure. Try /edit, /fix or “set gaps to 20”.",
+                    "warning",
+                )
+
         def plan():
-            def local(draft):
-                if draft:
-                    self.staged(draft)
-                elif not self.settings.ai.enabled:
-                    self.note(
-                        "AI off · /model to configure. Try /edit, /fix or “set gaps to 20”.",
-                        "warning",
-                    )
-                else:
-
-                    def done(result):
-                        draft, explanation = result
-                        self.note(
-                            "AI proposal · unverified · " + explanation, "interactive"
-                        )
-                        self.staged(draft)
-
-                    def send():
-                        self.start(
-                            "Requesting proposal",
-                            lambda: session.suggest(self.base, self.settings.ai, text),
-                            done,
-                        )
-
-                    self.confirm(
-                        "Send request and supported values?",
-                        "Send to " + self.settings.ai.provider,
-                        send,
-                    )
-
             self.start(
                 "Checking local transformations",
                 lambda: session.local_request(text, self.base),

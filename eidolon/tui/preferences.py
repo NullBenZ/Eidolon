@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import tomlkit
 
 from .. import ai, core
-from ..paths import base, config_home
+from ..paths import base, settings_path
 from ..settings import Settings, load_settings
 
 SECTIONS = {
@@ -71,7 +71,7 @@ def write(path, text, expected):
 
 
 def save(settings, key, value):
-    path = config_home() / "eidolon/config.toml"
+    path = settings_path()
     original = path.read_text() if path.exists() else ""
     if load_settings() != settings:
         raise ValueError("Settings changed externally. Restart to reload.")

@@ -2,7 +2,7 @@
 
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 from .hyprlang import arithmetic, environment, scan
 from .models import (
@@ -82,39 +82,27 @@ def expand_variables(line: str, variables: dict[str, str]) -> str:
     return VARIABLE.sub(replace, line)
 
 
-def tokens(line: str, separators: str) -> Iterator[tuple[str, str]]:
-    """Split only outside quotes. Hyprlang doubles a literal hash."""
-    buf = []
-    quote = ""
-    i = 0
-    while i < len(line):
-        c = line[i]
-        i += 1
-        if c == "\\" and i < len(line):
-            buf.extend((c, line[i]))
-            i += 1
-        elif quote:
-            if c == quote:
-                quote = ""
-            buf.append(c)
-        elif c in "'\"":
-            quote = c
-            buf.append(c)
-        elif c == "#" and "#" in separators and line[i : i + 1] == "#":
-            buf.append("#")
-            i += 1
-        elif c in separators:
-            yield "".join(buf).strip(), c
-            buf = []
-            if c == "#":
-                return
-        else:
-            buf.append(c)
-    yield "".join(buf).strip(), ""
-
-
 def fields(value: str) -> list[str]:
-    return [s for s, _ in tokens(value, ",")]
+    """Split unquoted commas, preserving escapes and quoted command text."""
+    if not any(c in value for c in ("'", '"', "\\")):
+        return [s.strip() for s in value.split(",")]
+    result = []
+    start = 0
+    quote = ""
+    chars = enumerate(value)
+    for i, char in chars:
+        if char == "\\":
+            next(chars, None)
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == ",":
+            result.append(value[start:i].strip())
+            start = i + 1
+    result.append(value[start:].strip())
+    return result
 
 
 def normalize(key: str) -> str:
@@ -160,23 +148,23 @@ class Parser:
         derived=False,
     ):
         cfg = self.config
-        if not lua:
+        effective = value
+        unresolved = []
+        if not lua and ("$" in value or "{{" in value):
             deps = [m[1] or m[2] for m in VARIABLE.finditer(value)]
-        effective = value if lua else expand_variables(value, self.variables)
-        if not lua:
-            try:
-                effective = arithmetic(effective, self.variables, deps)
-            except (ArithmeticError, ValueError):
-                reason = "Unresolved Hyprlang expression"
-            direct = list(dict.fromkeys(deps))
-            deps = list(
-                dict.fromkeys(
-                    [*direct, *(d for k in direct for d in self.origins.get(k, ()))]
-                )
-            )
-            if len(deps) > 512:
-                raise ValueError("Variable dependency limit exceeded")
-        unresolved = [] if lua else [m[1] or m[2] for m in VARIABLE.finditer(effective)]
+            effective = expand_variables(value, self.variables)
+            if "{{" in effective:
+                try:
+                    effective = arithmetic(effective, self.variables, deps)
+                except (ArithmeticError, ValueError):
+                    reason = "Unresolved Hyprlang expression"
+            direct = dict.fromkeys(deps)
+            for key_name in list(direct):
+                direct.update(dict.fromkeys(self.origins.get(key_name, ())))
+                if len(direct) > 512:
+                    raise ValueError("Variable dependency limit exceeded")
+            deps = list(direct)
+            unresolved = [m[1] or m[2] for m in VARIABLE.finditer(effective)]
         self.total += len(effective) + len(raw) + sum(len(d) for d in deps)
         if self.total > 32 * 1024 * 1024 or len(cfg.settings) >= 100000:
             raise ValueError("Configuration expansion limit exceeded")
@@ -201,7 +189,6 @@ class Parser:
             "scope": scope,
             "problem": problem,
         }
-        parts = fields(effective)
         section = key.partition(".")[0]
         item = None
         if key.startswith("$"):
@@ -210,6 +197,7 @@ class Parser:
                 self.origins[key[1:]] = deps
             item = Directive(**common, category="Variable")
         elif key == "monitor":
+            parts = fields(effective)
             name, res, pos, scale = (parts + [""] * 4)[:4]
             item = MonitorDirective(
                 **common,
@@ -222,6 +210,7 @@ class Parser:
             )
             cfg.monitors.append(item)
         elif re.fullmatch("bind[lrmenitdsopaucg]*", key) and key != "binds":
+            parts = fields(effective)
             desc = "d" in key[4:]
             index = 3 if desc else 2
             if (
@@ -264,7 +253,7 @@ class Parser:
             )
             cfg.sources.append(item)
         elif section in REPEAT or (section in self.sections and "." in key):
-            if key == "unbind" and len(parts) == 2:
+            if key == "unbind" and len(parts := fields(effective)) == 2:
                 sig = (
                     (self.submap + "/" if self.submap else "")
                     + normalize_mods(parts[0])
@@ -310,15 +299,14 @@ class Parser:
         for line in content.splitlines(True):
             offsets.append(offsets[-1] + len(line.encode()))
         conditions = []
-        if not self.config.settings:
-            self.config.raw_lines = lines
         stack = []
         for n, raw in enumerate(lines, 1):
             if len(raw) > MAX_VALUE:
                 raise ValueError(f"Line too long at {file}:{n}")
             self.span = (offsets[n - 1], offsets[n - 1] + len(raw.encode()), n)
-            words = raw.strip().removeprefix("#").split()
-            if raw.lstrip().startswith("#") and words[:1] == ["hyprlang"]:
+            stripped = raw.lstrip()
+            words = stripped[1:].split() if stripped.startswith("#") else []
+            if words[:1] == ["hyprlang"]:
                 if len(words) == 3 and words[1] == "if":
                     neg = words[2].startswith("!")
                     var = words[2].lstrip("!$")
@@ -359,15 +347,12 @@ class Parser:
                     n,
                 )
                 if key == "}" and stack:
-                    section, start, _ = stack.pop()
+                    section, start, _, first = stack.pop()
                     if section == "monitorv2":
-                        block = [
-                            s
-                            for s in self.config.settings
-                            if s.file == file and s.scope == f"monitorv2@{start}"
-                        ]
                         options = {
-                            s.setting.partition(".")[2]: s.effective for s in block
+                            s.setting.partition(".")[2]: s.effective
+                            for s in self.config.settings[first:]
+                            if s.file == file and s.scope == f"monitorv2@{start}"
                         }
                         values = [options.pop("output", "")]
                         if options.pop("disabled", "false").lower() in {
@@ -398,7 +383,7 @@ class Parser:
                 elif value == "{" and key and "=" not in raw.partition("{")[0]:
                     if len(stack) >= 64:
                         raise ValueError("Section depth limit exceeded")
-                    stack.append((key, n, raw))
+                    stack.append((key, n, raw, len(self.config.settings)))
                 elif value is None or not key:
                     self.add(
                         file,
@@ -411,14 +396,14 @@ class Parser:
                 else:
                     scope = "/".join(
                         f"{s}@{i}"
-                        for s, i, _ in stack
+                        for s, i, _, _ in stack
                         if s in {"windowrule", "layerrule", "device", "monitorv2"}
                     )
                     self.add(
                         file,
                         n,
                         raw,
-                        ".".join([s for s, _, _ in stack] + [key]),
+                        ".".join([s for s, _, _, _ in stack] + [key]),
                         value,
                         scope=scope,
                     )
@@ -432,7 +417,7 @@ class Parser:
                 problem="Unclosed hyprlang if",
                 span=(offsets[n - 1], offsets[n - 1] + len(raw.encode()), n),
             )
-        for _, n, raw in stack:
+        for _, n, raw, _ in stack:
             self.add(
                 file,
                 n,

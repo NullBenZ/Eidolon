@@ -13,6 +13,10 @@ def config_home():
     return base("CONFIG_HOME", ".config")
 
 
+def settings_path():
+    return config_home() / "eidolon/config.toml"
+
+
 def native_dir():
     return base("DATA_HOME", ".local/share") / "eidolon/native"
 

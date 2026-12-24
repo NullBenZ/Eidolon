@@ -110,28 +110,45 @@ def binding(s):
             return None
         if s.dispatcher in ("global", "submap", "pass") and s.arg in ("[]", "", '[""]'):
             return "Missing dispatcher argument"
-        return ""
+    elif s.dispatcher == "global" and not s.arg:
+        return "Missing global shortcut identifier"
     if s.dispatcher in {
-        "killactive",
-        "fullscreen",
-        "exit",
-        "togglefloating",
-        "global",
+        "workspace",
+        "movetoworkspace",
+        "movetoworkspacesilent",
+        "focusworkspaceoncurrentmonitor",
+    }:
+        arg = s.arg.split(",")[0].strip()
+        if (
+            not arg
+            or arg == "0"
+            or arg in {"name:", "special:"}
+            or (
+                arg.isalpha()
+                and arg
+                not in {"previous", "previous_per_monitor", "empty", "special"}
+            )
+        ):
+            return "Invalid workspace reference"
+    elif s.dispatcher in {
         "movefocus",
         "movewindow",
         "resizeactive",
         "submap",
         "sendshortcut",
         "focuswindow",
-        "workspace",
-        "movetoworkspace",
-        "movetoworkspacesilent",
-        "focusworkspaceoncurrentmonitor",
     }:
-        if s.dispatcher == "global" and not s.arg:
-            return "Missing global shortcut identifier"
-        return ""
-    return None
+        if not s.arg:
+            return "Missing dispatcher argument"
+        if s.dispatcher == "movefocus" and s.arg not in {
+            "l", "r", "u", "d", "left", "right", "up", "down"
+        }:
+            return "Invalid focus direction"
+    elif "flags" not in s.data and s.dispatcher not in {
+        "killactive", "fullscreen", "exit", "togglefloating", "global"
+    }:
+        return None
+    return ""
 
 
 def action(key, value):

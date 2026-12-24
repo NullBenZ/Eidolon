@@ -9,7 +9,6 @@ from typing import ClassVar
 from textual.binding import Binding
 
 from .. import core, storage
-from ..live import Live
 from ..report import compact_path
 from ..workspace import Workspace
 from .appearance import Controls
@@ -106,6 +105,8 @@ class LiveShell(Controls, Shell):
         return True
 
     def open_live(self, name, arg, work):
+        from ..live import Live
+
         self.watch_root = None
         self.base = work.base
         self.path = work.root
@@ -443,7 +444,7 @@ class LiveShell(Controls, Shell):
         if not path.exists():
             self.note("No interrupted transaction")
             return
-        data = storage.read_config(path)
+        data = storage.read_journal()
         self.note(str(path))
         import json
 

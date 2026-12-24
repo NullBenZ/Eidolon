@@ -97,6 +97,7 @@ def schema(version="", runtime=None, *, legacy=False):
     return options
 
 
+@lru_cache(maxsize=1)
 def dispatchers():
     result = set()
     for group, fields in bundled()["classes"].items():
@@ -107,7 +108,7 @@ def dispatchers():
                 for k, v in fields.items()
                 if v.startswith("fun(")
             )
-    return result
+    return frozenset(result)
 
 
 def attach(config, version=None, runtime=None):
@@ -119,6 +120,12 @@ def attach(config, version=None, runtime=None):
         if legacy or config.schema_version.startswith("0.54.")
         else config.schema_version or bundled()["version"]
     )
+
+
+def inherit(config, original):
+    config.options = original.options
+    config.schema_version = original.schema_version
+    config.schema_reference = original.schema_reference
 
 
 def current():

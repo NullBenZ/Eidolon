@@ -1,6 +1,5 @@
+from dataclasses import dataclass, field
 from enum import Enum
-
-from pydantic import BaseModel, Field
 
 
 class Label(str, Enum):
@@ -23,7 +22,8 @@ class Severity(str, Enum):
     ERROR = "ERROR"
 
 
-class Finding(BaseModel):
+@dataclass(slots=True)
+class Finding:
     """
     A single issue or consequence found by an analyzer rule.
     """
@@ -39,11 +39,12 @@ class Finding(BaseModel):
     ordinal: int | None = None
 
 
-class Report(BaseModel):
+@dataclass
+class Report:
     """
     The full analysis report for a file modification.
     """
 
     file_path: str
-    findings: list[Finding] = Field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
     ai_explanation: str | None = None

@@ -63,15 +63,17 @@ Type to filter lists. Try “set rounding to 12”.
 
 
 def fuzzy(query, rows):
+    query = query.casefold()
+
     def score(label):
         text = label.casefold()
         start = 0
-        for char in query.casefold():
+        for char in query:
             pos = text.find(char, start)
             if pos < 0:
                 return
             start = pos + 1
-        return (not text.startswith(query.casefold()), start)
+        return (not text.startswith(query), start)
 
     ranked = [(score(label), i) for i, (label, _) in enumerate(rows)]
     return [

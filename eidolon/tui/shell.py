@@ -301,7 +301,8 @@ class Shell(App):
         self.scroll.scroll_end(animate=False, immediate=False)
 
     def fill(self, text=""):
-        self.input.load_text(text)
+        if text != self.input.text:
+            self.input.load_text(text)
         self.input.move_cursor(self.input.document.end)
         self.input.focus()
 
@@ -432,7 +433,7 @@ class Shell(App):
         self.input.styles.height = min(4, self.input.document.line_count) + (
             0 if self.small else 2
         )
-        self.input.placeholder = PLACEHOLDER
+        placeholder = PLACEHOLDER
         menu = self.active()
         self.rows = []
         info = Text(no_wrap=True, overflow="ellipsis")
@@ -440,15 +441,15 @@ class Shell(App):
         if self.prompt:
             info.append(self.styled(self.prompt[0], "after"))
             hints = "Enter Accept   Esc Cancel"
-            self.input.placeholder = "Enter a value"
+            placeholder = "Enter a value"
         elif self.reader is not None:
-            self.input.placeholder = "Esc to return · Ctrl+F to search"
+            placeholder = "Esc to return · Ctrl+F to search"
             info.append(self.styled(self.viewer_title, "after"))
             hints = "↑↓ ←→ Scroll   Ctrl+F Find   Esc Back"
         elif menu:
             self.rows = fuzzy(self.input.text, menu.rows) if menu.search else menu.rows
             if menu.search:
-                self.input.placeholder = "Filter choices or / for commands"
+                placeholder = "Filter choices or / for commands"
             n = len(self.rows)
             menu.index = min(menu.index, max(0, n - 1))
             limit = max(2, min(12, self.viewport.height - (12 if self.small else 16)))
@@ -502,12 +503,13 @@ class Shell(App):
             )
         if menu and menu.kind == "home" and width >= 70 and self.rows:
             name = self.rows[menu.index][0].split("/")[-1]
-            self.input.placeholder = {
+            placeholder = {
                 "watch": "Edit private drafts with a live preview",
                 "edit": "Open one temporary copy in your editor",
                 "history": "Compare and restore local backups",
                 "preview": "Render a single isolated scene",
             }.get(name, PLACEHOLDER)
+        self.input.placeholder = placeholder
         self.gap.display = self.reader is None
         self.scroll.styles.max_height = max(
             1,
@@ -640,17 +642,18 @@ class Shell(App):
             self.submit(text.strip())
 
     def submit(self, text):
-        self.reset()
         command, _, arg = text.partition(" ")
         if text.startswith("/"):
             name = command[1:]
             if name not in COMMANDS:
+                self.reset()
                 self.note("Unknown command · /help", "warning")
                 return
             self.history.append(command)
             self.position = len(self.history)
             self.execute(name, arg.strip())
         else:
+            self.reset()
             self.note("›  Configuration request", "interactive")
             self.request(text)
 

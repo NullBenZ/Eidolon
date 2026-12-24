@@ -7,10 +7,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-try:
-    import httpx
-except ImportError:
-    httpx = None
 from pydantic import BaseModel, Field, field_validator
 
 from .proposals import allowed
@@ -209,6 +205,8 @@ class AIProvider:
         return _parse(raw, SuggestionReply)
 
     def _request(self, system, prompt):
+        import httpx
+
         provider = self.settings.provider
         model = self.model_name
         headers = {}
@@ -280,7 +278,9 @@ class AIProvider:
         return data["choices"][0]["message"]["content"]
 
     def _call(self, system, data, schema):
-        if httpx is None:
+        try:
+            import httpx
+        except ImportError:
             return None, "Install eidolon[ai] to use providers"
         if not self.is_configured:
             return None, "Provider URL, model or API key not configured"
@@ -403,7 +403,9 @@ def local_models(settings):
         or urlsplit(provider.base).hostname not in {"localhost", "127.0.0.1", "::1"}
     ):
         raise ValueError("Enable a loopback Ollama or compatible endpoint first.")
-    if httpx is None:
+    try:
+        import httpx
+    except ImportError:
         raise ValueError("Install eidolon[ai] first.")
     ollama = settings.provider == "ollama"
     try:

@@ -1,18 +1,21 @@
-from pydantic import BaseModel
+from dataclasses import dataclass, field
 
 
-class Mode(BaseModel):
+@dataclass(slots=True, kw_only=True)
+class Mode:
     resolution: str
     refresh_rate: float
 
 
-class MonitorInfo(BaseModel):
+@dataclass(slots=True, kw_only=True)
+class MonitorInfo:
     name: str
     active_mode: Mode | None = None
-    available_modes: list[Mode] = []
+    available_modes: list[Mode] = field(default_factory=list)
 
 
-class Directive(BaseModel):
+@dataclass(slots=True, kw_only=True)
+class Directive:
     raw_line: str
     line_number: int
     file: str = "<memory>"
@@ -20,8 +23,8 @@ class Directive(BaseModel):
     setting: str = ""
     value: str = ""
     effective: str = ""
-    dependencies: list[str] = []
-    unresolved: list[str] = []
+    dependencies: list[str] = field(default_factory=list)
+    unresolved: list[str] = field(default_factory=list)
     scope: str = ""
     overridden: bool = False
     problem: str = ""
@@ -30,18 +33,20 @@ class Directive(BaseModel):
     end_byte: int | None = None
     end_line: int | None = None
     ordinal: int = 0
-    data: dict = {}
+    data: dict = field(default_factory=dict)
     derived: bool = False
 
 
+@dataclass(slots=True, kw_only=True)
 class MonitorDirective(Directive):
     name: str
     resolution: str
     position: str
     scale: str
-    extras: list[str] = []
+    extras: list[str] = field(default_factory=list)
 
 
+@dataclass(slots=True, kw_only=True)
 class BindDirective(Directive):
     variant: str
     mods: str
@@ -57,39 +62,42 @@ class BindDirective(Directive):
         return (self.submap + "/" if self.submap else "") + f"{mods}:{self.key.lower()}"
 
 
+@dataclass(slots=True, kw_only=True)
 class ExecDirective(Directive):
     is_once: bool
     command: str
 
 
+@dataclass(slots=True, kw_only=True)
 class SourceDirective(Directive):
     path: str
-    targets: list[str] = []
+    targets: list[str] = field(default_factory=list)
 
 
+@dataclass(slots=True, kw_only=True)
 class UnknownDirective(Directive):
     content: str
 
 
-class HyprlandConfig(BaseModel):
-    variables: dict[str, str] = {}
-    monitors: list[MonitorDirective] = []
-    binds: list[BindDirective] = []
-    execs: list[ExecDirective] = []
-    sources: list[SourceDirective] = []
-    unknowns: list[UnknownDirective] = []
-    raw_lines: list[str] = []
-    settings: list[Directive] = []
+@dataclass(slots=True, kw_only=True)
+class HyprlandConfig:
+    variables: dict[str, str] = field(default_factory=dict)
+    monitors: list[MonitorDirective] = field(default_factory=list)
+    binds: list[BindDirective] = field(default_factory=list)
+    execs: list[ExecDirective] = field(default_factory=list)
+    sources: list[SourceDirective] = field(default_factory=list)
+    unknowns: list[UnknownDirective] = field(default_factory=list)
+    settings: list[Directive] = field(default_factory=list)
     root: str = ""
-    files: dict[str, tuple[str, str]] = {}
-    graph: dict[str, list[str]] = {}
-    effective: dict[str, str] = {}
-    locations: dict[str, str] = {}
-    inactive: list[tuple[str, int, str]] = []
-    source_text: dict[str, str] = {}
+    files: dict[str, tuple[str, str]] = field(default_factory=dict)
+    graph: dict[str, list[str]] = field(default_factory=dict)
+    effective: dict[str, str] = field(default_factory=dict)
+    locations: dict[str, str] = field(default_factory=dict)
+    inactive: list[tuple[str, int, str]] = field(default_factory=list)
+    source_text: dict[str, str] = field(default_factory=dict)
     schema_version: str = ""
     schema_reference: str = ""
-    options: dict = {}
+    options: dict = field(default_factory=dict)
 
 
 def normalize_mods(mods):

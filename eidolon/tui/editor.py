@@ -173,8 +173,7 @@ class Editor(ModalScreen):
 
 
 def open_editor(app, work, file, line=None):
-    if safe_text(
-        file.data.decode().replace("\r\n", "\n")
-    ) != file.data.decode().replace("\r\n", "\n"):
+    text = file.data.decode().replace("\r\n", "\n")
+    if safe_text(text) != text:
         raise ValueError("Control characters · use the external draft editor")
     app.push_screen(Editor(work, file, line))

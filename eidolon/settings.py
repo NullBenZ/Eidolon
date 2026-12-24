@@ -1,4 +1,4 @@
-from .paths import config_home
+from .paths import settings_path
 
 try:
     import tomllib
@@ -72,7 +72,7 @@ class Settings(Section):
 
 
 def load_settings(**overrides) -> Settings:
-    path = config_home() / "eidolon/config.toml"
+    path = settings_path()
     try:
         data = tomllib.loads(path.read_text()) if path.is_file() else {}
         ai = data.setdefault("ai", {})

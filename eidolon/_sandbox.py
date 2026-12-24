@@ -1,5 +1,6 @@
 """Private supervisor, executed by the system Python inside bubblewrap only."""
 
+import atexit
 import json
 import os
 import resource
@@ -67,6 +68,17 @@ def main(width, height, scale, transform, device, live=False):
     if Path("/host/eidolon-build.json").is_file():
         argv.append(device)
     host = launch(argv, env=dict(os.environ, LD_LIBRARY_PATH="/host"))
+
+    @atexit.register
+    def shutdown_host():
+        # Give the host time to release Wayland resources before namespace exit.
+        host.terminate()
+        try:
+            host.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            host.kill()
+            host.wait()
+
     wait((RUN / "parent").is_socket, children)
     verify(RUN / "parent", host.pid)
     hypr = launch(

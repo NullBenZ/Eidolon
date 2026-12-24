@@ -3,6 +3,8 @@ import re
 import shlex
 import shutil
 from collections import defaultdict
+from functools import lru_cache
+from itertools import chain
 from pathlib import Path
 
 from eidolon.models import Finding, Label, Severity
@@ -254,7 +256,9 @@ def executable(command: str) -> str | None:
 
 
 def check_exec_commands(config):
-    for item in [*config.execs, *config.binds]:
+    # PATH can change between analyses. Share only within this pass.
+    which = lru_cache(maxsize=256)(shutil.which)
+    for item in chain(config.execs, config.binds):
         if item.overridden or item.reason:
             continue
         if item.category == "Keybind" and item.dispatcher not in {"exec", "execr"}:
@@ -265,19 +269,19 @@ def check_exec_commands(config):
             yield finding(item, "HYP-CMD", "Missing command", "Supply an executable.")
         elif not binary or item.unresolved:
             yield unknown(item, "Dynamic or malformed command")
-        elif not shutil.which(binary) and any(
+        elif which(binary):
+            yield fact(item, f"Executable found: {binary} (arguments unchecked)")
+        elif any(
             c in command for c in (";", "&&", "||", "$", "|", "\n", "`")
         ):
             yield unknown(item, "Shell-dependent executable resolution")
-        elif not shutil.which(binary):
+        else:
             yield finding(
                 item,
                 "HYP-005",
                 f"Executable '{binary}' not found in current PATH or not executable",
                 "Install it or correct the path.",
             )
-        else:
-            yield fact(item, f"Executable found: {binary} (arguments unchecked)")
 
 
 def check_source_paths(config, config_dir):
@@ -343,64 +347,15 @@ def check_settings(cfg):
             yield finding(s, "HYP-SYNTAX", s.problem)
             continue
         k, v = s.setting, s.effective
-        issue = validate(k, v, cfg.options)
         partial = False
         if s.category == "Unknown":
             yield unknown(s, "Unsupported syntax · " + s.raw_line.strip()[:100])
             continue
-        if s.data.get("type") is not None:
-            kind = cfg.options.get(k, {}).get("type")
-            if kind == "string" and s.data["type"] != "str":
-                issue = "Expected a string"
-            if kind == "boolean" and s.data["type"] != "bool":
-                issue = "Expected a Lua boolean"
         if s.category == "Keybind":
             issue = rules.binding(s)
             partial = True
             if s.dispatcher in {"exec", "execr"} and not issue:
                 continue
-            if s.dispatcher in {
-                "workspace",
-                "movetoworkspace",
-                "movetoworkspacesilent",
-                "focusworkspaceoncurrentmonitor",
-            }:
-                arg = s.arg.split(",")[0].strip()
-                if (
-                    not arg
-                    or arg == "0"
-                    or arg in {"name:", "special:"}
-                    or (
-                        arg.isalpha()
-                        and arg
-                        not in {"previous", "previous_per_monitor", "empty", "special"}
-                    )
-                ):
-                    issue = "Invalid workspace reference"
-            elif (
-                s.dispatcher
-                in {
-                    "movefocus",
-                    "movewindow",
-                    "resizeactive",
-                    "submap",
-                    "sendshortcut",
-                    "focuswindow",
-                }
-                and not s.arg
-            ):
-                issue = "Missing dispatcher argument"
-            elif s.dispatcher == "movefocus" and s.arg not in {
-                "l",
-                "r",
-                "u",
-                "d",
-                "left",
-                "right",
-                "up",
-                "down",
-            }:
-                issue = "Invalid focus direction"
         elif k in {"env", "envd"}:
             name, comma, _ = v.partition(",")
             issue = (
@@ -479,16 +434,20 @@ def check_settings(cfg):
         elif s.category == "Variable":
             yield fact(s, "Static assignment recorded")
             continue
+        else:
+            issue = validate(k, v, cfg.options)
+            if s.data.get("type") is not None:
+                kind = cfg.options.get(k, {}).get("type")
+                if kind == "string" and s.data["type"] != "str":
+                    issue = "Expected a string"
+                if kind == "boolean" and s.data["type"] != "bool":
+                    issue = "Expected a Lua boolean"
         if issue is None:
-            yield (
-                unknown(s, "Unsupported syntax · " + s.raw_line.strip()[:100])
-                if s.category == "Unknown"
-                else unknown(
-                    s,
-                    "Unrecognized option or unsupported category"
-                    if "." in k and k not in cfg.options
-                    else "No validation rule for this setting",
-                )
+            yield unknown(
+                s,
+                "Unrecognized option or unsupported category"
+                if "." in k and k not in cfg.options
+                else "No validation rule for this setting",
             )
         elif issue:
             yield finding(s, "HYP-VALUE", issue, "Check the value and units.")

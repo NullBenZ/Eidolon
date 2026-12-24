@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import fixes, paths, storage, visual
-from .adapters.hyprland.comparator import compare_configs, introduced, safety_changes
+from .adapters.hyprland import schema
+from .adapters.hyprland.comparator import review_changes
 from .adapters.hyprland.loader import load_config, snapshot
 from .adapters.hyprland.values import validate
 from .diff import compute_diff
@@ -53,7 +54,11 @@ class Workspace:
         self.problem = ""
         self.timings = {}
         self.applied = False
-        self.include(self.base.cfg)
+        try:
+            self.include(self.base.cfg)
+        except BaseException:
+            self.temp.cleanup()
+            raise
 
     def include(self, cfg):
         for name, (real, expected) in cfg.files.items():
@@ -103,10 +108,7 @@ class Workspace:
     def parse(self, data):
         start = time.monotonic()
         cfg = load_config(self.root, self.root, overlays=data)
-        base = self.base.cfg
-        cfg.options = base.options
-        cfg.schema_version = base.schema_version
-        cfg.schema_reference = base.schema_reference
+        schema.inherit(cfg, self.base.cfg)
         parsed = time.monotonic()
         result = Analysis(cfg, self.base.monitors)
         checked = time.monotonic()
@@ -199,8 +201,12 @@ class Workspace:
             for p, value in updates.items():
                 target = self.files[p].draft
                 with tempfile.NamedTemporaryFile(dir=self.folder, delete=False) as tmp:
-                    tmp.write(value)
-                os.replace(tmp.name, target)
+                    try:
+                        tmp.write(value)
+                        tmp.flush()
+                        os.replace(tmp.name, target)
+                    finally:
+                        Path(tmp.name).unlink(missing_ok=True)
             self.accept(result, data, record)
 
     def undo(self, redo=False):
@@ -257,11 +263,7 @@ class Workspace:
             if any(f.read() != f.data for f in self.files.values()):
                 raise ValueError("New save pending · repeat /review")
             old, new = self.base.cfg, self.analysis.cfg
-            changes = compare_configs(old, new, self.analysis.raw)
-            fresh = [
-                *introduced(self.base.raw, self.analysis.raw),
-                *safety_changes(old, new),
-            ]
+            changes, fresh = review_changes(old, new, self.base.raw, self.analysis.raw)
             return (
                 self.revision,
                 changes,
@@ -285,14 +287,15 @@ class Workspace:
                             "External conflict · configuration dependencies changed"
                         )
 
-            verify()
+            self.check(revision)
+            modified = self.modified
             reachable = {Path(p) for p, _ in self.analysis.cfg.files.values()}
-            if any(f.real not in reachable for f in self.modified):
+            if any(f.real not in reachable for f in modified):
                 raise ValueError("Reset edits to detached files before applying")
-            if not self.modified:
+            if not modified:
                 raise ValueError("No draft changes")
             backups = storage.replace_many(
-                {f.real: (f.original, f.data) for f in self.modified}, verify
+                {f.real: (f.original, f.data) for f in modified}, verify
             )
             self.applied = True
             return backups

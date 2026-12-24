@@ -94,7 +94,7 @@ class Loader:
                 elif item.setting != "require" or real not in self.required:
                     if item.setting == "require":
                         self.required[real] = str(path)
-                    self.visit(path)
+                    self.visit(path, real)
                 else:
                     self.parser.modules[str(path)] = self.parser.modules.get(
                         self.required[real]
@@ -102,11 +102,10 @@ class Loader:
         except (OSError, RuntimeError, UnicodeError) as exc:
             item.problem = f"Cannot read include ({type(exc).__name__})"
 
-    def visit(self, path: Path):
+    def visit(self, path: Path, real: Path):
         self.count += 1
         if self.count > 512 or len(self.stack) >= 48:
             raise ValueError("Include count or depth limit exceeded")
-        real = path.resolve(strict=True)
         data = read_config(real)
         identity = (str(real), digest(data))
         if self.cfg.files.setdefault(str(path), identity) != identity:
@@ -153,11 +152,15 @@ def load_config(
     for candidate in dict.fromkeys(candidates):
         loader = Loader(candidate, overlays)
         try:
-            loader.visit(candidate)
+            loader.visit(candidate, candidate.resolve(strict=True))
         except (OSError, ValueError, RuntimeError):
             if root or candidate == path:
                 raise
             continue
+        finally:
+            # Release the include callback and Lua engine cycles between analyses.
+            loader.parser.include = None
+            loader.parser.lua = None
         if any(real == str(target) for real, _ in loader.cfg.files.values()):
             return loader.cfg
     raise ValueError(f"{path} is not reachable from root {root}. Check source paths.")

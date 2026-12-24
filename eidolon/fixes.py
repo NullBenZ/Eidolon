@@ -97,15 +97,21 @@ def alternatives(old, new, path, data, findings, monitors):
     offsets = [0]
     for line in lines:
         offsets.append(offsets[-1] + len(line))
+    def matches(cfg, file):
+        if file in cfg.files:
+            return cfg.files[file][0] == str(path)
+        return Path(file).resolve() == path
+
     previous = {}
     for s in old.settings:
-        if not s.overridden and Path(s.file).resolve() == path and not s.dependencies:
+        if not s.overridden and matches(old, s.file) and not s.dependencies:
             previous[s.setting, getattr(s, "name", "")] = s
     rules = {}
     for f in findings:
         rules.setdefault((f.source, f.line_number, f.title), set()).add(f.rule_id)
     fixes = []
-    known = BOOLEANS | INTS | GAPS | NESTED | installed_types().keys()
+    types = installed_types()
+    known = BOOLEANS | INTS | GAPS | NESTED | types.keys()
     for s in new.settings:
         if (
             s.overridden
@@ -116,7 +122,7 @@ def alternatives(old, new, path, data, findings, monitors):
             or s.derived
             or s.scope
             or not s.setting
-            or Path(s.file).resolve() != path
+            or not matches(new, s.file)
         ):
             continue
         monitor = s.category == "Monitor"
@@ -198,7 +204,7 @@ def alternatives(old, new, path, data, findings, monitors):
                         offer("output", m.name, "Select " + m.name)
         elif "HYP-VALUE" in ids:
             values = []
-            if key in BOOLEANS or installed_types().get(key) == "boolean":
+            if key in BOOLEANS or types.get(key) == "boolean":
                 values = ["true", "false"]
             elif key in OPACITY:
                 values = ["1.0"]

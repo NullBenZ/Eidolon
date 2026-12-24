@@ -16,10 +16,18 @@ MAX_FILE = 4 * 1024 * 1024
 
 
 def read_config(path: Path) -> bytes:
-    if not stat.S_ISREG(path.stat().st_mode):
+    # The loader resolves intentional links first. Check the opened inode too,
+    # so a replacement FIFO cannot block the watcher between stat and read.
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"Expected a regular file at {path}")
-    with path.open("rb") as stream:
-        data = stream.read(MAX_FILE + 1)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise ValueError(f"Conflict opening {path}")
+        data = stream.read(min(info.st_size, MAX_FILE) + 1)
+        if len(data) != info.st_size:
+            raise ValueError(f"Size changed or file exceeds 4 MiB at {path}")
     if len(data) > MAX_FILE or b"\0" in data:
         raise ValueError(f"Expected UTF-8 text up to 4 MiB at {path}")
     data.decode("utf-8")
@@ -116,14 +124,47 @@ def _unchanged(path, info, original):
         raise ValueError(f"Conflict. File changed during save: {path}")
 
 
+def journal():
+    from .paths import base
+
+    return base("STATE_HOME", ".local/state") / "eidolon" / "transaction.json"
+
+
+@contextmanager
+def _transaction(*, recovery=False):
+    path = journal()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise PermissionError("Unsafe transaction directory")
+        if not recovery and (path.exists() or path.is_symlink()):
+            raise ValueError(f"Pending recovery · {path} · use /recover")
+        yield path
+    finally:
+        os.close(fd)
+
+
 def replace(
+    path: Path, data: bytes, original: bytes, validate: Callable, suffix="bak"
+) -> Path:
+    with _transaction():
+        return _replace(path, data, original, validate, suffix)
+
+
+def _replace(
     path: Path, data: bytes, original: bytes, validate: Callable, suffix="bak"
 ) -> Path:
     """Stage and sync the reviewed bytes in the target directory before committing."""
     with _stage(path, data) as (info, tmp):
+        staged = identity(tmp)
         validate()
         backup = backup_file(path, suffix, original)
         try:
+            if identity(tmp) != staged or read_config(tmp) != data:
+                raise ValueError("Staged file changed")
             _unchanged(path, info, original)
             os.replace(tmp, path)
         except Exception:
@@ -147,6 +188,7 @@ def backups(path: Path, suffix="bak"):
     return [candidates[key] for key in sorted(candidates, reverse=True)]
 
 
+@_transaction()
 def undo(link: Path, selected=None, reviewed=None, validate=None) -> Path:
     path = link.resolve(strict=True)
     check_writable(path)
@@ -175,27 +217,9 @@ def undo(link: Path, selected=None, reviewed=None, validate=None) -> Path:
         ):
             raise ValueError("Conflict. Target or backup changed during undo.")
 
-    replace(path, previous, original, verify, "pre-undo")
+    _replace(path, previous, original, verify, "pre-undo")
     latest.rename(restored)
     return latest
-
-
-def journal():
-    from .paths import base
-
-    return base("STATE_HOME", ".local/state") / "eidolon" / "transaction.json"
-
-
-@contextmanager
-def _transaction():
-    path = journal()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield path
-    finally:
-        os.close(fd)
 
 
 def identity(path):
@@ -245,9 +269,17 @@ def _recover(path, entries):
     return results
 
 
+def read_journal():
+    path = journal()
+    info = path.lstat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077 or path.is_symlink():
+        raise PermissionError("Unsafe recovery record")
+    return read_config(path)
+
+
 def recover(reviewed):
-    with _transaction() as path:
-        if path.is_symlink() or read_config(path) != reviewed:
+    with _transaction(recovery=True) as path:
+        if read_journal() != reviewed:
             raise ValueError("Recovery record changed")
         entries = json.loads(reviewed)
         if not isinstance(entries, list) or not entries:
@@ -259,7 +291,11 @@ def recover(reviewed):
                     isinstance(row.get(k), str)
                     for k in ("target", "backup", "old", "new")
                 )
+                or not Path(row["target"]).is_absolute()
+                or not Path(row["backup"]).is_absolute()
                 or not isinstance(row.get("staged"), list)
+                or len(row["staged"]) != 2
+                or any(type(n) is not int for n in row["staged"])
             ):
                 raise ValueError("Invalid recovery entry")
         return _recover(path, entries)
@@ -270,8 +306,6 @@ def replace_many(writes, validate):
     from contextlib import ExitStack
 
     with _transaction() as record, ExitStack() as stack:
-        if record.exists() or record.is_symlink():
-            raise ValueError(f"Pending recovery · {record} · use /recover")
         validate()
         stages = {}
         for dest, (old, new) in writes.items():

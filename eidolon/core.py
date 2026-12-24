@@ -12,11 +12,7 @@ from rich.prompt import Confirm, Prompt
 
 from . import ai, report, storage
 from .adapters.hyprland import machine, run_checks, schema
-from .adapters.hyprland.comparator import (
-    compare_configs,
-    introduced,
-    safety_changes,
-)
+from .adapters.hyprland.comparator import review_changes
 from .adapters.hyprland.loader import load_config, snapshot
 from .diff import compute_diff
 from .fixes import alternatives
@@ -387,12 +383,10 @@ def handle_edit(
             if debug:
                 say(f"Root {old.root} · {len(monitors or [])} runtime outputs")
             schema.attach(old, *schema.current())
-            new.options = old.options
-            new.schema_version = old.schema_version
+            schema.inherit(new, old)
             before = run_checks(old, path.parent, monitors)
             findings = run_checks(new, path.parent, monitors)
-            changes = compare_configs(old, new, findings)
-            fresh = [*introduced(before, findings), *safety_changes(old, new)]
+            changes, fresh = review_changes(old, new, before, findings)
             summary(new, findings, changes, fresh)
             if (
                 show_diff

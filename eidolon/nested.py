@@ -11,8 +11,6 @@ import tempfile
 import time
 from pathlib import Path
 
-from PIL import Image
-
 from . import gpu, native
 from .paths import sessions
 from .visual import config
@@ -156,7 +154,7 @@ def validate_layout(layout):
 def prepare(folder, background):
     for name in ("_sandbox.py", "_clients.py", "scene.py"):
         (folder / name).write_bytes(Path(__file__).with_name(name).read_bytes())
-    background.save(folder / "wall.png")
+    background.save(folder / "wall.png", compress_level=1)
 
 
 def render(
@@ -170,6 +168,8 @@ def render(
     selected=None,
     cancel=None,
 ):
+    from PIL import Image
+
     screen = validate_layout(layout)
     with tempfile.TemporaryDirectory(prefix="eidolon-scene-", dir=sessions()) as tmp:
         folder = Path(tmp)
@@ -219,7 +219,11 @@ class LiveScene:
         self.identity = None
         self.temp = tempfile.TemporaryDirectory(prefix="eidolon-scene-", dir=sessions())
         self.folder = Path(self.temp.name)
-        prepare(self.folder, background)
+        try:
+            prepare(self.folder, background)
+        except BaseException:
+            self.temp.cleanup()
+            raise
 
     def stop_process(self):
         if self.proc:
@@ -258,12 +262,16 @@ class LiveScene:
         return data
 
     def frame(self, deadline):
+        from PIL import Image
+
         (length,) = struct.unpack("!I", self.read(4, deadline))
         if not 0 < length <= 1024:
             raise ValueError("Invalid frame header")
         sig, pid, size, update, settle, capture = json.loads(
             self.read(length, deadline)
         )
+        if not isinstance(sig, str) or not sig or type(pid) is not int or pid <= 0:
+            raise ValueError("Invalid compositor identity")
         if self.identity and self.identity != (sig, pid):
             raise RuntimeError("Private compositor identity changed")
         self.identity = (sig, pid)

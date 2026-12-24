@@ -216,7 +216,8 @@ def desktop(size, unit, settings, background):
     from .adapters.hyprland.values import gradient, number
 
     w, h = size
-    canvas = ImageOps.fit(background, size)
+    backdrop_image = ImageOps.fit(background, size)
+    canvas = backdrop_image.copy()
     if min(size) < 48:
         return canvas
     get = settings.get
@@ -271,8 +272,13 @@ def desktop(size, unit, settings, background):
         if enabled("decoration.shadow.enabled", "true"):
             spread = round(unit * scalar("decoration.shadow.range", 6, 64))
             if spread:
-                shade = Image.new("L", size)
-                shade.paste(mask, (a, b + spread // 2))
+                # Pillow uses three box blurs. Include their full support and
+                # preserve the original edge behavior at the canvas boundary.
+                pad = 3 * (spread + 1)
+                x0, y0 = max(0, a - pad), max(0, b + spread // 2 - pad)
+                x1, y1 = min(w, c + pad), min(h, d + spread // 2 + pad)
+                shade = Image.new("L", (x1 - x0, y1 - y0))
+                shade.paste(mask, (a - x0, b + spread // 2 - y0))
                 shade = shade.filter(ImageFilter.GaussianBlur(spread)).point(
                     lambda p: p * 0.65
                 )
@@ -285,7 +291,7 @@ def desktop(size, unit, settings, background):
                 tint = (gradient(shadow) or (["#080910ff"], 0))[0][0]
                 canvas.paste(
                     tint[:7],
-                    (0, 0, w, h),
+                    (x0, y0, x1, y1),
                     shade.point(lambda p, alpha=int(tint[7:], 16): p * alpha / 255),
                 )
         window = canvas.crop((a, b, c, d))
@@ -299,7 +305,7 @@ def desktop(size, unit, settings, background):
         inner = (width - 2 * border, height - 2 * border)
         content = app(inner, kind, unit).convert("RGB")
         if alpha < 1:
-            backdrop = ImageOps.fit(background, size).crop(
+            backdrop = backdrop_image.crop(
                 (a + border, b + border, c - border, d - border)
             )
             if enabled("decoration.blur.enabled", "true"):

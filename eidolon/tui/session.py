@@ -7,16 +7,12 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
-from .. import ai, capabilities, core, coverage, fixes, nested, preview, storage
+from .. import ai, capabilities, core, fixes, nested, storage
 from ..adapters.hyprland import machine, run_checks, schema
-from ..adapters.hyprland.comparator import (
-    compact,
-    compare_configs,
-    introduced,
-    safety_changes,
-)
+from ..adapters.hyprland.comparator import compact, review_changes
 from ..adapters.hyprland.loader import load_config, snapshot
 from ..adapters.hyprland.models import HyprlandConfig
 from ..diagnostics import Diagnostics, safe_text
@@ -59,8 +55,16 @@ class Analysis:
     def __post_init__(self):
         self.raw = run_checks(self.cfg, Path(self.cfg.root).parent, self.monitors)
         self.findings = list(compact(self.raw))
-        self.index = Diagnostics(self.cfg)
-        self.coverage = coverage.measure(self.cfg, self.raw)
+
+    @cached_property
+    def index(self):
+        return Diagnostics(self.cfg)
+
+    @cached_property
+    def coverage(self):
+        from ..coverage import measure
+
+        return measure(self.cfg, self.raw)
 
     def subset(self, kind):
         return [
@@ -121,19 +125,15 @@ class Draft:
         if len(self.data) > storage.MAX_FILE or b"\0" in self.data:
             raise ValueError("Expected UTF-8 text up to 4 MiB.")
         new = load_config(self.link, old.root, self.data)
-        new.options = old.options
-        new.schema_version = old.schema_version
-        new.schema_reference = old.schema_reference
+        schema.inherit(new, old)
         if any(
             new.files[p] != old.files[p] for p in old.files.keys() & new.files.keys()
         ):
             raise ValueError("Conflict reading draft dependencies.")
         self.analysis = Analysis(new, self.base.monitors)
-        self.changes = compare_configs(old, new, self.analysis.raw)
-        self.fresh = [
-            *introduced(self.base.raw, self.analysis.raw),
-            *safety_changes(old, new),
-        ]
+        self.changes, self.fresh = review_changes(
+            old, new, self.base.raw, self.analysis.raw
+        )
         self.diff = compute_diff(
             self.original.decode(),
             self.data.decode(),
@@ -203,6 +203,8 @@ def inspect_backup(base, link, path):
 
 
 def render(analysis, draft, options, folder, cancel, progress):
+    from .. import preview
+
     notes = []
 
     def notice(message, style=None):
@@ -228,7 +230,9 @@ def render(analysis, draft, options, folder, cancel, progress):
 
 
 def export(path, data):
-    with preview.exclusive(Path(path).expanduser()) as stream:
+    from ..preview import exclusive
+
+    with exclusive(Path(path).expanduser()) as stream:
         stream.write(data)
 
 

@@ -4,7 +4,6 @@ import hashlib
 import platform
 import shutil
 import subprocess
-import urllib.request
 from pathlib import Path
 
 from .paths import cache
@@ -35,6 +34,8 @@ def requirements():
 
 
 def fetch(url, dest):
+    import urllib.request
+
     with urllib.request.urlopen(url, timeout=20) as response:
         data = response.read(2**21)
     if len(data) == 2**21:

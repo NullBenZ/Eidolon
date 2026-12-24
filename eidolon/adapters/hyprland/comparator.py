@@ -242,17 +242,19 @@ def safety_changes(old, new):
             ],
         ),
     ]:
-        if select(old) and not select(new):
+        previous = select(old)
+        if previous and not select(new):
             yield finding(
-                select(old)[0],
+                previous[0],
                 "HYP-RECOVERY",
                 f"Last recognized {name} shortcut removed",
                 "Keep a recovery shortcut.",
                 Severity.WARNING,
                 Label.LIKELY,
             )
+    commands = {s.command for s in new.execs}
     for entry in old.execs:
-        if not any(s.command == entry.command for s in new.execs):
+        if entry.command not in commands:
             yield finding(
                 entry,
                 "HYP-START",
@@ -283,6 +285,11 @@ def introduced(old, new):
             previous[sig] -= 1
         else:
             yield f
+
+
+def review_changes(old, new, before, findings):
+    changes = compare_configs(old, new, findings)
+    return changes, [*introduced(before, findings), *safety_changes(old, new)]
 
 
 def visual(changes):

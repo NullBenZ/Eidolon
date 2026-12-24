@@ -29,6 +29,8 @@ def monitors() -> list[MonitorInfo] | None:
     try:
         result = []
         for m in data:
+            if not isinstance(m["name"], str):
+                return None
             available = []
             for value in m.get("availableModes", []):
                 dims = mode(value)
@@ -40,7 +42,7 @@ def monitors() -> list[MonitorInfo] | None:
             if m.get("width") and m.get("height"):
                 active = Mode(
                     resolution=f"{m['width']}x{m['height']}",
-                    refresh_rate=m.get("refreshRate", 0),
+                    refresh_rate=float(m.get("refreshRate", 0)),
                 )
             result.append(
                 MonitorInfo(
@@ -48,7 +50,7 @@ def monitors() -> list[MonitorInfo] | None:
                 )
             )
         return result
-    except (AttributeError, ValueError, KeyError, TypeError):
+    except (AttributeError, ValueError, KeyError, TypeError, OverflowError):
         return None
 
 

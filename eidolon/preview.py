@@ -99,11 +99,10 @@ def render(config, monitors, background, layout=None):
     width = max(m.x + m.width for m in layout) - left
     height = max(m.y + m.height for m in layout) - top
     factor = min(max(s.scale for s in layout), 2400 / width, 1500 / height)
-    image = Image.new(
-        "RGB",
-        (max(1, round(width * factor)), max(1, round(height * factor))),
-        "#090c13",
-    )
+    size = max(1, round(width * factor)), max(1, round(height * factor))
+    if len(layout) == 1:
+        return desktop(size, factor, config.effective, background)
+    image = Image.new("RGB", size, "#090c13")
     for m in layout:
         size = max(1, round(m.width * factor)), max(1, round(m.height * factor))
         tile = desktop(size, factor, config.effective, background)
@@ -171,7 +170,7 @@ def save(im, path, label):
     meta = PngImagePlugin.PngInfo()
     meta.add_text("Description", "Eidolon · " + label)
     with exclusive(path) as f:
-        im.save(f, "PNG", pnginfo=meta)
+        im.save(f, "PNG", pnginfo=meta, compress_level=1)
 
 
 def exclusive(path):

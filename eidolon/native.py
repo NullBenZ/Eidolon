@@ -204,6 +204,8 @@ def build(private=False, rebuild=False, check=False):
             cc,
             "-O2",
             "-Wall",
+            "-Wextra",
+            "-Wconversion",
             "-Werror=implicit-function-declaration",
             f"-I{tmp}",
             str(SOURCE),
