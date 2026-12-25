@@ -347,3 +347,166 @@ def test_malformed_frame_header(scene, monkeypatch):
     monkeypatch.setattr(scene, "read", lambda *_: struct.pack("!I", 1025))
     with pytest.raises(ValueError, match="header"):
         scene.frame(0)
+
+
+def test_recovery_rechecks_stage_before_rename(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    config.write_bytes(b"original")
+    with monkeypatch.context() as patch:
+
+        def crash(folder):
+            if folder == tmp_path and config.read_bytes() == b"applied":
+                raise KeyboardInterrupt
+
+        patch.setattr(storage, "_sync", crash)
+        with pytest.raises(KeyboardInterrupt):
+            storage.replace_many({config: (b"original", b"applied")}, lambda: None)
+
+    record = storage.read_journal()
+    read_hash = storage.get_file_hash
+
+    def tamper(backup):
+        for stage in tmp_path.glob(".eidolon-*"):
+            stage.write_bytes(b"unexpected")
+        return read_hash(backup)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "get_file_hash", tamper)
+        assert "Unresolved" in storage.recover(record)[0]
+    assert config.read_bytes() == b"applied"
+    assert storage.read_journal() == record
+    assert "Restored" in storage.recover(record)[0]
+    assert config.read_bytes() == b"original" and not storage.journal().exists()
+
+
+@pytest.mark.parametrize("many", [True, False])
+def test_damaged_backup_aborts_save(tmp_path, monkeypatch, many):
+    config = tmp_path / "config"
+    config.write_bytes(b"old")
+    backup = storage.backup_file
+
+    def broken(*args, **kwargs):
+        path = backup(*args, **kwargs)
+        path.write_bytes(b"partial")
+        return path
+
+    monkeypatch.setattr(storage, "backup_file", broken)
+    with pytest.raises((ValueError, RuntimeError), match="Backup changed"):
+        if many:
+            storage.replace_many({config: (b"old", b"new")}, lambda: None)
+        else:
+            storage.replace(config, b"new", b"old", lambda: None)
+    assert config.read_bytes() == b"old"
+    assert not storage.journal().exists() and not list(tmp_path.glob(".eidolon-*"))
+
+
+def test_text_and_json_monitor_modes_agree(monkeypatch):
+    from eidolon.adapters.hyprland import parse_hyprctl_monitors
+
+    output = """
+    availableModes: 1x1@2
+    Monitor HDMI-A-1 (ID 3):
+        1280x720@59.94 at 0x0
+        availableModes: 1280x720@59.94Hz bogus 2x2@nan 10x10@0Hz
+    Monitor DP-1 (ID 4):
+        malformed@bad at 0x0
+    """
+    rows = [
+        {
+            "name": "HDMI-A-1",
+            "width": 1280,
+            "height": 720,
+            "refreshRate": 59.94,
+            "availableModes": ["1280x720@59.94Hz"],
+        },
+        {"name": "DP-1"},
+    ]
+    monkeypatch.setattr(machine, "query", lambda *_: rows)
+    monitors = parse_hyprctl_monitors(output)
+    assert monitors == machine.monitors()
+    assert monitors[0].available_modes == [monitors[0].active_mode]
+    assert monitors[1].active_mode is None
+
+
+def test_changed_backup_and_history_conflicts(tmp_path):
+    config = tmp_path / "config"
+    config.write_bytes(b"old")
+    backup = storage.replace(config, b"new", b"old", lambda: None)
+    with pytest.raises(ValueError, match="backup changed"):
+        storage.undo(config, validate=lambda: backup.write_bytes(b"changed"))
+    backup.with_suffix(".restored").symlink_to(tmp_path / "missing")
+    with pytest.raises(ValueError, match="history conflict"):
+        storage.undo(config)
+    assert config.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        None,
+        {},
+        ["s", 1, True, 0, 0, 0],
+        ["s", 1, 123, -1, 0, 0],
+        ["s", 1, 123, None, 0, 0],
+    ],
+)
+def test_bad_frame_cannot_establish_identity(scene, monkeypatch, header):
+    data = json.dumps(header).encode()
+    stream = io.BytesIO(struct.pack("!I", len(data)) + data)
+    monkeypatch.setattr(scene, "read", lambda n, _: stream.read(n))
+    with pytest.raises(ValueError, match="Invalid"):
+        scene.frame(0)
+    assert scene.identity is None
+
+
+def test_live_child_startup_retry_and_reuse(scene, monkeypatch):
+    # The first child exits before a frame. Its replacement speaks the pipe
+    # protocol twice and shuts down on EOF, without any Wayland or GPU access.
+    image = io.BytesIO()
+    Image.new("RGB", (640, 360), "navy").save(image, "PNG")
+    png = image.getvalue()
+    header = json.dumps(["private", 42, len(png), 0, 0.01, 0.1]).encode()
+    (scene.folder / "frame").write_bytes(struct.pack("!I", len(header)) + header + png)
+    scene.devices = ["failed", "working"]
+    launches = []
+
+    def command(folder, screen, device):
+        launches.append(device)
+        if device == "failed":
+            return [sys.executable, "-I", "-c", "raise SystemExit(1)"]
+        script = """
+import os, sys
+data = open(sys.argv[1], 'rb').read()
+while True:
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    if os.read(0, 1) != b'+':
+        break
+"""
+        return [sys.executable, "-I", "-c", script, str(folder / "frame")]
+
+    monkeypatch.setattr(nested, "command", command)
+    assert scene.render({}) == png
+    child = scene.proc
+    assert scene.render({"general.gaps_out": "9"}) == png
+    assert scene.proc is child and launches == scene.devices
+    scene.close()
+    assert child.returncode == 0 and child.stdin.closed and child.stdout.closed
+
+
+def test_interrupted_scene_setup_removes_inputs(monkeypatch):
+    folders = []
+
+    def fail(folder, background):
+        folders.append(folder)
+        (folder / "wall.png").touch()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(nested, "missing", lambda: None)
+    monkeypatch.setattr(nested.gpu, "candidates", lambda _: [])
+    monkeypatch.setattr(nested, "prepare", fail)
+    with pytest.raises(KeyboardInterrupt):
+        nested.LiveScene(
+            [screen("", "640x360", "0x0", "1")], None, Preview(), threading.Event()
+        )
+    assert len(folders) == 1 and not folders[0].exists()

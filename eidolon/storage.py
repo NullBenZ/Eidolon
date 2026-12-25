@@ -124,6 +124,14 @@ def _unchanged(path, info, original):
         raise ValueError(f"Conflict. File changed during save: {path}")
 
 
+def _publish(tmp, staged, data, path, info, original):
+    """Use the same final conflict checks on apply, undo and recovery."""
+    if identity(tmp) != staged or read_config(tmp) != data:
+        raise ValueError("Staged file changed")
+    _unchanged(path, info, original)
+    os.replace(tmp, path)
+
+
 def journal():
     from .paths import base
 
@@ -163,10 +171,9 @@ def _replace(
         validate()
         backup = backup_file(path, suffix, original)
         try:
-            if identity(tmp) != staged or read_config(tmp) != data:
-                raise ValueError("Staged file changed")
-            _unchanged(path, info, original)
-            os.replace(tmp, path)
+            if read_config(backup) != original:
+                raise ValueError("Backup changed")
+            _publish(tmp, staged, data, path, info, original)
         except Exception:
             backup.unlink(missing_ok=True)
             raise
@@ -255,9 +262,9 @@ def _recover(path, entries):
             if digest(original) != row["old"]:
                 raise ValueError("Backup changed")
             with _stage(dest, original) as (info, tmp):
+                staged = identity(tmp)
                 verify()
-                _unchanged(dest, info, current)
-                os.replace(tmp, dest)
+                _publish(tmp, staged, original, dest, info, current)
                 _sync(dest.parent)
             results.append(f"Restored · {dest}")
         except (ValueError, OSError) as exc:
@@ -306,6 +313,7 @@ def replace_many(writes, validate):
     from contextlib import ExitStack
 
     with _transaction() as record, ExitStack() as stack:
+        writes = dict(writes)
         validate()
         stages = {}
         for dest, (old, new) in writes.items():
@@ -336,14 +344,10 @@ def replace_many(writes, validate):
             for row in rows:
                 dest = Path(row["target"])
                 info, tmp = stages[dest]
-                _unchanged(dest, info, writes[dest][0])
-                if (
-                    identity(tmp) != row["staged"]
-                    or get_file_hash(tmp) != row["new"]
-                    or get_file_hash(Path(row["backup"])) != row["old"]
-                ):
-                    raise ValueError("Staged file or backup changed")
-                os.replace(tmp, dest)
+                if get_file_hash(Path(row["backup"])) != row["old"]:
+                    raise ValueError("Backup changed")
+                old, new = writes[dest]
+                _publish(tmp, row["staged"], new, dest, info, old)
                 applied.append(str(dest))
                 _sync(dest.parent)
         except Exception as exc:

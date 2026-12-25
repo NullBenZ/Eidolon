@@ -3,8 +3,8 @@
 import json
 import subprocess
 
-from .geometry import mode
 from .models import Mode, MonitorInfo
+from .monitor_parser import parse_mode
 
 
 def query(*args):
@@ -33,11 +33,8 @@ def monitors() -> list[MonitorInfo] | None:
                 return None
             available = []
             for value in m.get("availableModes", []):
-                dims = mode(value)
-                if dims and dims[2]:
-                    available.append(
-                        Mode(resolution=f"{dims[0]}x{dims[1]}", refresh_rate=dims[2])
-                    )
+                if parsed := parse_mode(value):
+                    available.append(parsed)
             active = None
             if m.get("width") and m.get("height"):
                 active = Mode(

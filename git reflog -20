@@ -1,0 +1,20 @@
+* [33m6163d2b[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m added rollback feature and tryin to optimize the code
+* [33m9495bfc[m added the feature to compare live
+* [33mac4b48d[m custom TUI for eidolon
+* [33m0dfe0e4[m making it easy to download and arch specific support
+* [33m0d2c172[m finally it can now provide screenshots to provide better visual difference
+* [33m5ba24e1[m updated the readme
+* [33m0f359ad[m made it so that now it works in lua, still have to work a bit on the ui and other environments
+* [33m3f9e2c5[m Update README with AI process and requirements
+* [33m29e23e0[m cleaning up the files a bit
+[31m|[m * [33m900aa4b[m[33m ([m[1;32mbackup-before-rebase[m[33m)[m made it so that now it works in lua, still have to work a bit on the ui and other environments
+[31m|[m[31m/[m  
+* [33mbc2e669[m[33m ([m[1;33mtag: [m[1;33mdemo-ready-final[m[33m)[m Update Readme
+* [33mbcd9c8e[m[33m ([m[1;32msuggest[m[33m)[m Add a suggest command and layout preview
+* [33maef128e[m fixed the bug when adding a keyboard shortcut
+* [33m6af27bd[m[33m ([m[1;32mlayout-preview[m[33m)[m adding a reference layout chage
+* [33m69c1e9a[m Add README for Eidolon
+* [33mb4d82cc[m Adding LICENSE
+* [33mfa56db7[m integrated gemma to give a one line info on the change
+* [33m854d079[m fixed variable expansions and duplicate bindings detection
+* [33ma066115[m hacktober project first push

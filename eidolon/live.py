@@ -292,6 +292,26 @@ class Live:
             summary += " · nested unavailable: " + self.fallback
         self.report("Ready", f"{self.latency * 1000:.0f} ms · {summary}", **message)
 
+    def viewer_reply(self):
+        force = False
+        reply = os.read(self.viewer.stdout.fileno(), 4096)
+        if not reply:
+            if self.viewer.wait():
+                self.viewer_error = "GTK viewer unavailable · check system Python and display"
+            self.viewer.stdin.close()
+            self.viewer.stdout.close()
+            self.viewer = None
+            self.notify()
+        revision = str(self.current).encode() + b" "
+        for line in reply.splitlines():
+            if line == b"refresh":
+                force = True
+            elif line.startswith(b"decoded " + revision):
+                self.timings["decoded"] = float(line.split()[2]) - self.published
+            elif line.startswith(revision):
+                self.timings["viewer"] = float(line.split()[1]) - self.published
+        return force
+
     def run(self):
         fd = watch_folder(self.work.folder)
         try:
@@ -315,27 +335,7 @@ class Live:
                     break
                 force = False
                 if self.viewer and self.viewer.stdout in ready:
-                    reply = os.read(self.viewer.stdout.fileno(), 4096)
-                    if not reply:
-                        if self.viewer.wait():
-                            self.viewer_error = "GTK viewer unavailable · check system Python and display"
-                        self.viewer.stdin.close()
-                        self.viewer.stdout.close()
-                        self.viewer = None
-                        self.notify()
-                    for line in reply.splitlines():
-                        if line == b"refresh":
-                            force = True
-                        elif line.startswith(
-                            b"decoded " + str(self.current).encode() + b" "
-                        ):
-                            self.timings["decoded"] = (
-                                float(line.split()[2]) - self.published
-                            )
-                        elif line.startswith(str(self.current).encode() + b" "):
-                            self.timings["viewer"] = (
-                                float(line.split()[1]) - self.published
-                            )
+                    force = self.viewer_reply()
                 if self.scene and self.scene.proc.stdout in ready:
                     self.drop_scene()
                     self.report("Degraded", "Scene exited · refresh to retry")

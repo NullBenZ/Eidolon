@@ -1,4 +1,37 @@
-# Phase 4 and 4.5 implementation status
+# Phase 8.5 engineering status
+
+This audit began at `9495bfc`. The supplied 328-test baseline describes a different tree. The figures here compare the actual checkout with its updated code on one Arch desktop. See the [measurements, distributions and dependency audit](docs/phase-8.5.md), [architecture](ARCHITECTURE.md) and [learning order](LEARNING_MAP.md).
+
+| Measure | Starting tree | Phase 8.5 |
+| --- | ---: | ---: |
+| Python modules / physical lines | 54 / 12,644 | 54 / 12,755 |
+| C / Python test lines | 78 / 3,785 | 144 / 4,309 |
+| Core direct / transitive dependencies on Python 3.14 | 5 / 7 | 5 / 7 |
+| Installed package bytes, including bytecode | 1,286,841 | 1,299,062 |
+| Package bytes without bytecode | 528,337 | 532,444 |
+| CLI help / JSON check / text check | 356 / 433 / 437 ms | 92 / 169 / 208 ms |
+| Interactive TUI ready | 580 ms | 537 ms |
+| Warm Lua / Hyprlang analysis | 1.70 / 1.54 ms | 1.35 / 1.09 ms |
+| 17-file desktop analysis | 51.18 ms | 40.47 ms |
+| 1,000 bindings / 10,000 variables | 102 / 248 ms | 28 / 100 ms |
+| Cold simulation / peak RSS | 1,007 ms / 116 MiB | 703 ms / 97 MiB |
+| Native cold / warm PNG, legacy binary | 2,163 / 287 ms | 2,113 / 284 ms |
+| Tests passing | 295 | 339 |
+| Estimated statement / branch coverage | 77.25% / 60.40% | 78.41% / 61.14% |
+
+Times are medians. Package size counts files under the installed `eidolon/` directory, excluding dependencies and distribution metadata. The two preview targets were met. Startup, coverage and the exploratory source size target remain open. Deferred imports, slotted records, fewer repeated lookups and bounded image work account for the largest gains. Maintaining readable command routing, explicit cleanup and conflict checks took more source. Replacing argparse or Textual solely to reduce startup, weakening capture stabilization or skipping conflict reads would be poor tradeoffs.
+
+## Integration evidence and limits
+
+- The active root was `~/.config/hypr/hyprland.lua`. The real graph contained 17 files, 406 settings and 426 compact findings. Baseline and updated check JSON and exit status agreed for this graph and two fixtures. The content and symlink fingerprints under `~/.config/hypr` matched before and after. All write, failure and recovery exercises used temporary files.
+- Genuine nested tests used only `renderD128` and an existing private wlroots 0.20 host. Nine screenshot pairs, persistent updates, GTK paint, loss of the owned scene followed by refresh, and Textual Pilot appearance adjustment and undo worked. A separate Kitty session accepted a thumbnail and scoped deletion. No physical scanout was measured.
+- The installed legacy host predates the revised `host.c`. Development headers for wlroots 0.20 were unavailable offline. Seven controlled cases with a real Wayland event loop and mocked wlroots and device calls passed GCC warnings as errors, ASan, UBSan and leak detection. This leaves the production build, real renderer teardown and the reported 456-byte leak unverified.
+- This checkout has single-output native rendering and disables animation in generated scenes. It has no native multi-output capture, animation recorder, language server, timed trial or watchdog. No such features were added. `undo` and `/recover` handle backup restoration and interrupted writes.
+- The source and installed wheel suites each passed 339 tests. Ruff, dependency checks, wheel and sdist builds, minimal installer repeats, standard, dev and independent AI and TUI installations passed offline. Mypy and coverage.py were unavailable. The separate coverage estimates use CPython monitoring. No AI provider or external service was contacted.
+
+---
+
+# Historical Phase 4 and 4.5 implementation status
 
 The live workspace, visual controls and multi-file review run in the optional Textual app. Phase 3.6 was already committed at `ac4b48d`. Direct CLI commands and one-shot previews are still available. See the [walkthrough and captures](README.md#live-workspace).
 

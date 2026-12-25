@@ -4,3 +4,6 @@ include tools/verify-install.py IMPLEMENTATION_STATUS.md
 recursive-include tests/fixtures *.txt *.conf
 recursive-include docs/terminal *.png
 include tools/verify-live.py docs/live-comparison.png docs/live-drafts.mp4
+include ARCHITECTURE.md LEARNING_MAP.md docs/phase-8.5.md
+include tests/conftest.py
+include tools/benchmark.py

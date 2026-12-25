@@ -4,6 +4,8 @@
 
 Eidolon is an offline-first Linux configuration analyzer. Its Hyprland adapter traces sourced files, parses legacy Hyprlang and Lua configuration without running it, compares temporary drafts with the current configuration, and checks changes against local rules and read-only Hyprland data. Applying changes requires an explicit prompt. AI explanations are optional and never determine validation results.
 
+For a first read, follow [one command through the code](ARCHITECTURE.md), then use the [module map](LEARNING_MAP.md). The [Phase 8.5 report](IMPLEMENTATION_STATUS.md) covers performance, real desktop tests and limits. This checkout has backup undo and interrupted-write recovery. It has no timed trial, rollback command or LSP server.
+
 ## Install
 
 Use Linux with Python 3.10+ and its venv and pip modules. The installer works from a checkout, installs for the current user and never changes shell profiles or system packages.
@@ -138,7 +140,7 @@ External editing respects `--editor`, Eidolon settings, `VISUAL`, `EDITOR`, then
 
 The private compositor stays alive across supported edits. Changing output geometry can require a new scene. **Nested** requires one virtual output and verified child sockets. **Simulated** uses Pillow. **Auto** can fall back to simulation. Choose Draft, Original, Compare or Fit in the viewer. Close the window independently and reopen it with `/preview`. Invalid visual values or syntax keep the last good image with a stale status. A missing program can still show up as an error while valid visuals update. Comments, keybindings and unchanged effective visuals skip capture.
 
-On one Arch host at 1280×800 the first native frame took 2.19 s. Across 60 timed saves the median was 316 ms to a published PNG and 370 ms through GTK paint, with a 389 ms paint p95. These timings include a 130 ms debounce. See [measurement details](IMPLEMENTATION_STATUS.md#live-measurements).
+On the Phase 8.5 Arch desktop, the installed legacy host produced a first 1280×800 frame in a median 2.11 s. Twenty warm saves in one private compositor reached PNG publication in a median 284 ms including debounce. See the [measurements and native build limits](IMPLEMENTATION_STATUS.md#integration-evidence-and-limits).
 
 If the viewer does not open, check the graphical session and system Python GTK bindings. `/preview` shows the private frame directory. `/refresh` retries after a failure. Check `eidolon doctor --preview` for native prerequisites. A separate `--backend simulated` session remains available. Preview settings are read when the workspace opens.
 

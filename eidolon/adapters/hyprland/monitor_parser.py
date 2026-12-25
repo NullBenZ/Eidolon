@@ -1,61 +1,31 @@
 import re
 
+from .geometry import mode
 from .models import Mode, MonitorInfo
 
 
+def parse_mode(value: str) -> Mode | None:
+    """Decode a reported mode with an explicit refresh rate."""
+    dims = mode(value)
+    if dims and dims[2]:
+        return Mode(resolution=f"{dims[0]}x{dims[1]}", refresh_rate=dims[2])
+    return None
+
+
 def parse_hyprctl_monitors(output: str) -> list[MonitorInfo]:
-    """Parses the output of 'hyprctl monitors' into MonitorInfo objects."""
-    monitors = []
-    current_monitor = None
-
+    """Parse human-readable hyprctl output, ignoring unrecognized mode tokens."""
+    monitors: list[MonitorInfo] = []
     for line in output.splitlines():
-        line = line.rstrip()  # specifically instructed to strip trailing whitespace
-        if not line:
+        line = line.strip()
+        header = re.fullmatch(r"Monitor\s+(.+)\s+\(ID \d+\):", line)
+        if header:
+            monitors.append(MonitorInfo(name=header[1]))
+        elif not monitors:
             continue
-
-        # e.g., Monitor eDP-1 (ID 0):
-        m_monitor = re.match(r"^Monitor\s+(.+)\s+\(ID \d+\):$", line)
-        if m_monitor:
-            if current_monitor:
-                monitors.append(current_monitor)
-            current_monitor = MonitorInfo(name=m_monitor.group(1))
-            continue
-
-        if current_monitor:
-            line_stripped = line.strip()
-            # e.g., 1920x1200@60.00300 at 0x0
-            if (
-                " at " in line_stripped
-                and "x" in line_stripped
-                and "@" in line_stripped
-            ):
-                # active mode
-                parts = line_stripped.split(" at ")[0]
-                if "@" in parts:
-                    res, rr = parts.split("@", 1)
-                    try:
-                        current_monitor.active_mode = Mode(
-                            resolution=res, refresh_rate=float(rr)
-                        )
-                    except ValueError:
-                        pass
-
-            elif line_stripped.startswith("availableModes:"):
-                # e.g., availableModes: 1920x1200@60.00Hz
-                modes_str = line_stripped[15:].strip()
-                if modes_str:
-                    for mode_str in modes_str.split():
-                        if "@" in mode_str:
-                            res, rr = mode_str.split("@", 1)
-                            rr = rr.replace("Hz", "")
-                            try:
-                                current_monitor.available_modes.append(
-                                    Mode(resolution=res, refresh_rate=float(rr))
-                                )
-                            except ValueError:
-                                pass
-
-    if current_monitor:
-        monitors.append(current_monitor)
-
+        elif line.startswith("availableModes:"):
+            for token in line.removeprefix("availableModes:").split():
+                if available := parse_mode(token):
+                    monitors[-1].available_modes.append(available)
+        elif " at " in line and (active := parse_mode(line.partition(" at ")[0])):
+            monitors[-1].active_mode = active
     return monitors

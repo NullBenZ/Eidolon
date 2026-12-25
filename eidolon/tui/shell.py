@@ -549,8 +549,23 @@ class Shell(App):
             message = f"{type(exc).__name__} · Operation stopped"
         self.note(message, "error")
 
+    def navigate(self, key, menu):
+        step = 1 if key == "down" else -1
+        if menu and self.rows and key != "recall":
+            menu.index = (menu.index + step) % len(self.rows)
+            self.draw()
+        elif "\n" in self.input.text or self.prompt:
+            if key != "recall":
+                getattr(self.input, "action_cursor_" + key)()
+        elif self.history:
+            self.position = min(len(self.history), max(0, self.position + step))
+            self.fill(
+                self.history[self.position]
+                if self.position < len(self.history)
+                else ""
+            )
+
     def handle(self, key):
-        menu = self.active()
         text = self.input.text
         if key == "question":
             if self.prompt or text or self.job:
@@ -606,21 +621,9 @@ class Shell(App):
             elif key in {"up", "down", "left", "right"}:
                 getattr(self.viewer, "scroll_" + key)(animate=False)
             return
+        menu = self.active()
         if key in {"up", "down", "recall"}:
-            step = 1 if key == "down" else -1
-            if menu and self.rows and key != "recall":
-                menu.index = (menu.index + step) % len(self.rows)
-                self.draw()
-            elif "\n" in text or self.prompt:
-                if key != "recall":
-                    getattr(self.input, "action_cursor_" + key)()
-            elif self.history:
-                self.position = min(len(self.history), max(0, self.position + step))
-                self.fill(
-                    self.history[self.position]
-                    if self.position < len(self.history)
-                    else ""
-                )
+            self.navigate(key, menu)
             return
         if key == "complete":
             if self.palette and self.rows:

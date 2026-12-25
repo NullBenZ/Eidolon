@@ -258,42 +258,8 @@ def generate(
     ], "SIMULATED"
 
 
-def display(
-    cfg,
-    prior,
-    output,
-    reference,
-    options,
-    monitors,
-    *,
-    filename=None,
-    warnings=(),
-    notify=say,
-    cancel=None,
-):
-    started = time.monotonic()
-    keys, skipped = changes(cfg, prior)
-    if not keys:
-        raise ValueError(
-            "UNAVAILABLE · No renderable visual changes. " + ", ".join(sorted(skipped))
-        )
-    if output is not None:
-        output = output.expanduser().absolute()
-        if output.suffix.lower() != ".png" or output.exists() or output.is_symlink():
-            raise ValueError("Choose an unused .png output path")
-    configs = [prior, cfg] if prior else [cfg]
-    layouts = [screens(c, monitors) for c in configs]
-    background = background_image(reference or options.wallpaper)
-    images, label = generate(
-        configs,
-        layouts,
-        monitors,
-        background,
-        options,
-        keys,
-        notify=notify,
-        cancel=cancel,
-    )
+def omitted_effects(configs, keys, label):
+    skipped = set()
     if label == "COMPOSITOR RENDERED" and "decoration.fullscreen_opacity" in keys:
         skipped.update(
             keys
@@ -330,6 +296,46 @@ def display(
                     visual.literal(key, c.effective[key])
                 except ValueError:
                     skipped.add(key)
+    return skipped
+
+
+def display(
+    cfg,
+    prior,
+    output,
+    reference,
+    options,
+    monitors,
+    *,
+    filename=None,
+    warnings=(),
+    notify=say,
+    cancel=None,
+):
+    started = time.monotonic()
+    keys, skipped = changes(cfg, prior)
+    if not keys:
+        raise ValueError(
+            "UNAVAILABLE · No renderable visual changes. " + ", ".join(sorted(skipped))
+        )
+    if output is not None:
+        output = output.expanduser().absolute()
+        if output.suffix.lower() != ".png" or output.exists() or output.is_symlink():
+            raise ValueError("Choose an unused .png output path")
+    configs = [prior, cfg] if prior else [cfg]
+    layouts = [screens(c, monitors) for c in configs]
+    background = background_image(reference or options.wallpaper)
+    images, label = generate(
+        configs,
+        layouts,
+        monitors,
+        background,
+        options,
+        keys,
+        notify=notify,
+        cancel=cancel,
+    )
+    skipped.update(omitted_effects(configs, keys, label))
     if (
         prior
         and images[0].size == images[1].size

@@ -91,12 +91,42 @@ def spans(raw, monitor, lua):
     return result
 
 
+def monitor_choices(s, prior, ids, monitors, outputs, offer):
+    if ids & {"HYP-004", "HYP-MODE"}:
+        offer("mode", "preferred", "Use preferred")
+        for m in monitors:
+            if m.name != s.name:
+                continue
+            for item in m.available_modes[:24]:
+                value = f"{item.resolution}@{item.refresh_rate:g}"
+                if mode(value):
+                    offer("mode", value, "Use " + value)
+        if prior and (
+            mode(prior.resolution) or prior.resolution == "preferred"
+        ):
+            offer("mode", prior.resolution, "Restore " + prior.resolution)
+    if "HYP-SCALE" in ids:
+        offer("scale", "1", "Use scale 1")
+        if (
+            prior
+            and re.fullmatch(r"\d+(?:\.\d+)?", prior.scale)
+            and float(prior.scale) > 0
+        ):
+            offer("scale", prior.scale, "Restore scale " + prior.scale)
+    if "HYP-003" in ids or not s.name:
+        configured = {o.name for o in outputs}
+        for m in monitors:
+            if re.fullmatch(r"[\w.-]+", m.name) and m.name not in configured:
+                offer("output", m.name, "Select " + m.name)
+
+
 def alternatives(old, new, path, data, findings, monitors):
     lua = path.suffix == ".lua"
     lines = data.splitlines(keepends=True)
     offsets = [0]
     for line in lines:
         offsets.append(offsets[-1] + len(line))
+
     def matches(cfg, file):
         if file in cfg.files:
             return cfg.files[file][0] == str(path)
@@ -176,32 +206,7 @@ def alternatives(old, new, path, data, findings, monitors):
                 )
 
         if monitor:
-            if ids & {"HYP-004", "HYP-MODE"}:
-                offer("mode", "preferred", "Use preferred")
-                for m in monitors or []:
-                    if m.name == s.name:
-                        for item in m.available_modes[:24]:
-                            value = f"{item.resolution}@{item.refresh_rate:g}"
-                            if mode(value):
-                                offer("mode", value, "Use " + value)
-                if prior and (
-                    mode(prior.resolution) or prior.resolution == "preferred"
-                ):
-                    offer("mode", prior.resolution, "Restore " + prior.resolution)
-            if "HYP-SCALE" in ids:
-                offer("scale", "1", "Use scale 1")
-                if (
-                    prior
-                    and re.fullmatch(r"\d+(?:\.\d+)?", prior.scale)
-                    and float(prior.scale) > 0
-                ):
-                    offer("scale", prior.scale, "Restore scale " + prior.scale)
-            if "HYP-003" in ids or not s.name:
-                for m in monitors or []:
-                    if re.fullmatch(r"[\w.-]+", m.name) and not any(
-                        o.name == m.name for o in new.monitors
-                    ):
-                        offer("output", m.name, "Select " + m.name)
+            monitor_choices(s, prior, ids, monitors or (), new.monitors, offer)
         elif "HYP-VALUE" in ids:
             values = []
             if key in BOOLEANS or types.get(key) == "boolean":

@@ -2,6 +2,7 @@
 
 import io
 import json
+import math
 import os
 import select
 import signal
@@ -151,6 +152,12 @@ def validate_layout(layout):
     return screen
 
 
+def check_dimensions(image, screen):
+    expected = (screen.h, screen.w) if screen.transform % 2 else (screen.w, screen.h)
+    if image.size != expected:
+        raise ValueError(f"Unexpected capture dimensions {image.size}")
+
+
 def prepare(folder, background):
     for name in ("_sandbox.py", "_clients.py", "scene.py"):
         (folder / name).write_bytes(Path(__file__).with_name(name).read_bytes())
@@ -198,10 +205,7 @@ def render(
             raise RuntimeError("; ".join(errors))
 
         with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
-            if im.size != (
-                (screen.h, screen.w) if screen.transform % 2 else (screen.w, screen.h)
-            ):
-                raise ValueError(f"Unexpected capture dimensions {im.size}")
+            check_dimensions(im, screen)
             if selected is not None and not selected:
                 selected.append(device)
             return im.convert("RGB")
@@ -267,23 +271,24 @@ class LiveScene:
         (length,) = struct.unpack("!I", self.read(4, deadline))
         if not 0 < length <= 1024:
             raise ValueError("Invalid frame header")
-        sig, pid, size, update, settle, capture = json.loads(
-            self.read(length, deadline)
-        )
+        header = json.loads(self.read(length, deadline))
+        if not isinstance(header, list) or len(header) != 6:
+            raise ValueError("Invalid frame header")
+        sig, pid, size, *times = header
         if not isinstance(sig, str) or not sig or type(pid) is not int or pid <= 0:
             raise ValueError("Invalid compositor identity")
         if self.identity and self.identity != (sig, pid):
             raise RuntimeError("Private compositor identity changed")
-        self.identity = (sig, pid)
-        self.timings = {"update": update, "settle": settle, "capture": capture}
-        if not 0 < size <= 24 << 20:
+        if type(size) is not int or not 0 < size <= 24 << 20:
             raise ValueError("Invalid capture size")
+        if any(type(t) not in (int, float) or not 0 <= t < math.inf for t in times):
+            raise ValueError("Invalid frame timings")
         data = self.read(size, deadline)
-        s = self.screen
         with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
-            if im.size != ((s.h, s.w) if s.transform % 2 else (s.w, s.h)):
-                raise ValueError("Unexpected capture dimensions")
+            check_dimensions(im, self.screen)
             im.verify()
+        self.identity = (sig, pid)
+        self.timings = dict(zip(("update", "settle", "capture"), times, strict=True))
         return bytes(data)
 
     def render(self, settings, rules=()):
