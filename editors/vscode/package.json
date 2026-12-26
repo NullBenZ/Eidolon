@@ -1,0 +1,27 @@
+{
+  "name": "eidolon-local",
+  "displayName": "Eidolon",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {"vscode": "^1.82.0"},
+  "main": "./extension.js",
+  "activationEvents": ["workspaceContains:**/hyprland.conf", "workspaceContains:**/hyprland.lua"],
+  "capabilities": {"untrustedWorkspaces": {"supported": false}},
+  "dependencies": {"vscode-languageclient": "9.0.1"},
+  "contributes": {
+    "configuration": {
+      "title": "Eidolon",
+      "properties": {
+        "eidolon.executable": {"type":"string","default":"eidolon","scope":"machine"},
+        "eidolon.severity": {"type":"string","default":"warning","enum":["info","warning","error"]},
+        "eidolon.disabledCategories": {"type":"array","items":{"type":"string"},"default":[]}
+      }
+    },
+    "commands": [
+      {"command":"eidolonLocal.preview","title":"Eidolon: Preview Current Configuration"},
+      {"command":"eidolonLocal.compare","title":"Eidolon: Compare With Saved Configuration"},
+      {"command":"eidolonLocal.coverage","title":"Eidolon: Show Configuration Coverage"},
+      {"command":"eidolonLocal.open","title":"Eidolon: Open Interactive Workspace"}
+    ]
+  }
+}

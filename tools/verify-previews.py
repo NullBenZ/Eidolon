@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from eidolon.adapters.hyprland import parse_config
-from eidolon.preview import display
+from eidolon.preview import display, record_frames
 from eidolon.settings import Preview
 
 CASES = [
@@ -57,7 +57,36 @@ def verify(folder):
                 )
 
 
+def verify_outputs(folder):
+    options = Preview(backend="nested", display="text")
+    config = parse_config(
+        "monitor=A,1280x800,-1280x0,1\n"
+        "monitor=B,1920x1200,0x0,1.5,transform,1\n"
+        "monitor=C,960x600,auto-down,1\nmonitor=D,disable\n"
+        "general:gaps_out=15"
+    )
+    for name, size in [(None, (2240, 1880)), ("B", (800, 1280))]:
+        path = folder / f"monitors-{name}.png"
+        display(config, None, path, None, options, [], monitor=name)
+        with Image.open(path) as frame:
+            assert frame.size == size
+            frame.verify()
+
+    motion = parse_config(
+        "monitor=A,1280x800,0x0,1\nanimations:enabled=true\n"
+        "animation=windows,1,10,default,popin"
+    )
+    frames = folder / "frames"
+    record_frames(motion, None, frames, options, [], None)
+    paths = sorted(frames.glob("after-*.png"))
+    assert len(paths) == 8
+    with Image.open(paths[0]) as first, Image.open(paths[-1]) as last:
+        assert first.size == last.size == (640, 400)
+        assert ImageChops.difference(first, last).getbbox(), "No visible movement"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="eidolon-examples-") as tmp:
         verify(Path(tmp))
-    print(f"{len(CASES)} genuine nested preview pairs passed")
+        verify_outputs(Path(tmp))
+    print(f"{len(CASES)} genuine nested preview pairs, three outputs, crop and animation passed")

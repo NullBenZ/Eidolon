@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import gi
 
@@ -15,9 +16,12 @@ from gi.repository import GtkLayerShell as Layer
 from PIL import Image, ImageOps
 
 sys.path.insert(0, "/input")
-from scene import app
+if TYPE_CHECKING:
+    from .scene import app
+else:
+    from scene import app
 
-windows = []
+windows: list = []
 background = Image.open("/input/wall.png")
 
 
@@ -41,13 +45,15 @@ def paint(window, cr, index):
     return True
 
 
-def create(index):
+def create(index, monitor=None):
     w = Gtk.Window(title=["Workspace", "Terminal", "Files", "Background"][index])
     w.set_visual(w.get_screen().get_rgba_visual())
     w.set_app_paintable(True)
     w.set_decorated(False)
     if index < 0:
         Layer.init_for_window(w)
+        if monitor is not None:
+            Layer.set_monitor(w, monitor)
         Layer.set_namespace(w, "eidolon")
         Layer.set_layer(w, Layer.Layer.BACKGROUND)
         for edge in (
@@ -74,6 +80,8 @@ def advance(channel, condition):
     return True
 
 
-create(-1)
+display = Gdk.Display.get_default()
+for i in range(display.get_n_monitors()):
+    create(-1, display.get_monitor(i))
 GLib.io_add_watch(sys.stdin, GLib.IO_IN, advance)
 Gtk.main()

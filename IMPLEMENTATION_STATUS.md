@@ -1,33 +1,61 @@
-# Phase 8.5 engineering status
+# Local integration status
 
-This audit began at `9495bfc`. The supplied 328-test baseline describes a different tree. The figures here compare the actual checkout with its updated code on one Arch desktop. See the [measurements, distributions and dependency audit](docs/phase-8.5.md), [architecture](ARCHITECTURE.md) and [learning order](LEARNING_MAP.md).
+This review combines the optimized `31e6ef8` tree with the recovered Phases 5–8 patch against `9495bfc`. Both downloaded archives and the patch matched the SHA-256 manifest. All 135 regular files matched the reconstructed tree. The archive omitted the unrelated ancestral `tatus` file, which the patch leaves untouched. The working tree contains the integration for review.
 
-| Measure | Starting tree | Phase 8.5 |
-| --- | ---: | ---: |
-| Python modules / physical lines | 54 / 12,644 | 54 / 12,755 |
-| C / Python test lines | 78 / 3,785 | 144 / 4,309 |
-| Core direct / transitive dependencies on Python 3.14 | 5 / 7 | 5 / 7 |
-| Installed package bytes, including bytecode | 1,286,841 | 1,299,062 |
-| Package bytes without bytecode | 528,337 | 532,444 |
-| CLI help / JSON check / text check | 356 / 433 / 437 ms | 92 / 169 / 208 ms |
-| Interactive TUI ready | 580 ms | 537 ms |
-| Warm Lua / Hyprlang analysis | 1.70 / 1.54 ms | 1.35 / 1.09 ms |
-| 17-file desktop analysis | 51.18 ms | 40.47 ms |
-| 1,000 bindings / 10,000 variables | 102 / 248 ms | 28 / 100 ms |
-| Cold simulation / peak RSS | 1,007 ms / 116 MiB | 703 ms / 97 MiB |
-| Native cold / warm PNG, legacy binary | 2,163 / 287 ms | 2,113 / 284 ms |
-| Tests passing | 295 | 339 |
-| Estimated statement / branch coverage | 77.25% / 60.40% | 78.41% / 61.14% |
+## What changed
 
-Times are medians. Package size counts files under the installed `eidolon/` directory, excluding dependencies and distribution metadata. The two preview targets were met. Startup, coverage and the exploratory source size target remain open. Deferred imports, slotted records, fewer repeated lookups and bounded image work account for the largest gains. Maintaining readable command routing, explicit cleanup and conflict checks took more source. Replacing argparse or Textual solely to reduce startup, weakening capture stabilization or skipping conflict reads would be poor tradeoffs.
+The three-way comparison found 28 paths changed on both sides, including two independently added guides. The merged loader keeps canonical disk identities for writable drafts and accepts unsaved editor buffers within a workspace. Parser and Lua state are released after each traversal. The shared analysis snapshot builds its index and coverage on demand. Executable parsing and PATH lookups are scoped to one check. The schema cache uses the path and modification time of the installed stub for offline Lua analysis. Live descriptions bypass it.
+
+The journal supports interrupted multi-file writes and detached temporary trials. Both paths use the same locked staging, publication and recovery checks. The CLI, Textual session, appearance controls and live workspace share the original review or trial paths. The pygls server stays optional. The native host retains the optimized event loop and cleanup and now manages up to three private surfaces. See [architecture](ARCHITECTURE.md) and the [source tour](LEARNING_MAP.md).
+
+## Verification on Arch Linux
+
+- Python 3.14.10 on x86_64, kernel 7.3.8-arch1-1, Hyprland 0.57.2-4, Intel i915, one 1920×1200 panel. All write tests used fixtures. The 98 regular file hashes under the active Hyprland configuration directory matched before and after. None of its 288 symbolic links or their target files had a change time during verification. No external AI calls or desktop reloads were part of the test.
+- All **379** tests passed in the checkout and again against the clean installed wheel outside the checkout, with no failures or skips. This retains the 339 local cases and 33 additional recovered cases and adds seven integration regressions. The tests require local Unix sockets. A restricted process sandbox caused socket and asyncio timeouts and a skip. The complete run used a disposable home, private XDG paths and no host compositor connection.
+- Coverage.py with branch tracking and its subprocess patch measured 6,683 of 8,515 statements (78.49%), 2,505 of 3,786 branches (66.16%) and 74.69% combined. Storage reached 93% combined, workspace 87%, trial 79% and LSP 71%. This excludes the separate GPU, native C and editor UI runs. The earlier 85% goal remains open.
+- The wheel and source distribution built from the integrated tree. Package contents and dependency checks passed. Two clean minimal installs and their repeat-install checks passed.
+- Ruff and mypy passed on the project and all 58 production Python modules respectively. Mypy skips unavailable import stubs only for system PyGObject. The native tests exercised GTK clients using system Python.
+- The transaction tests cover controller termination, watchdog loss, confirmation and expiry, device and inode conflicts, changed permissions, failed publication, multi-file rollback, symlink replacement and damaged backups. A private Hyprland session with a canonical Lua fixture reported gaps of 3, then 9 during the trial, then 3 after verified rollback.
+- Stdio tests exercise initialization, edits, diagnostics, completion, hover, navigation, code actions, cancellation and shutdown. Neovim 0.13 and Code OSS 1.138 tested diagnostics, hover, completion and an unsaved correction with no disk update. The Code OSS extension ran in a trusted throwaway profile on Xvfb with the wheel executable selected explicitly. Kitty accepted a thumbnail and a scoped deletion on a separate virtual display.
 
 ## Integration evidence and limits
 
-- The active root was `~/.config/hypr/hyprland.lua`. The real graph contained 17 files, 406 settings and 426 compact findings. Baseline and updated check JSON and exit status agreed for this graph and two fixtures. The content and symlink fingerprints under `~/.config/hypr` matched before and after. All write, failure and recovery exercises used temporary files.
-- Genuine nested tests used only `renderD128` and an existing private wlroots 0.20 host. Nine screenshot pairs, persistent updates, GTK paint, loss of the owned scene followed by refresh, and Textual Pilot appearance adjustment and undo worked. A separate Kitty session accepted a thumbnail and scoped deletion. No physical scanout was measured.
-- The installed legacy host predates the revised `host.c`. Development headers for wlroots 0.20 were unavailable offline. Seven controlled cases with a real Wayland event loop and mocked wlroots and device calls passed GCC warnings as errors, ASan, UBSan and leak detection. This leaves the production build, real renderer teardown and the reported 456-byte leak unverified.
-- This checkout has single-output native rendering and disables animation in generated scenes. It has no native multi-output capture, animation recorder, language server, timed trial or watchdog. No such features were added. `undo` and `/recover` handle backup restoration and interrupted writes.
-- The source and installed wheel suites each passed 339 tests. Ruff, dependency checks, wheel and sdist builds, minimal installer repeats, standard, dev and independent AI and TUI installations passed offline. Mypy and coverage.py were unavailable. The separate coverage estimates use CPython monitoring. No AI provider or external service was contacted.
+The signed Arch bundle supplied wlroots 0.20.2 and libliftoff 0.5.0 for the user-local host build without system packages. The build manifest and executable hashes were checked against the source and private dependencies. The previous venv fallback was not selected.
+
+| SHA-256 input | Digest |
+| --- | --- |
+| `eidolon/host.c` | `3bc14b268ba20afb7c76b7ed3e1ae2c85a213b1fd48618aceafbcf3f1cbb24aa` |
+| Compiled host on this machine | `b4347284b9460b23c44097975f4cf29c71b542c5d63cfb58823a0291cf85c4ae` |
+
+- The GPU probe rendered on `/dev/dri/renderD128`. Nine real before/after pairs differed visibly. Three virtual outputs with a negative origin, a rotated 1.5× screen and a vertically placed screen yielded 2240×1880 logical pixels. Cropping the rotated output yielded 800×1280. The animation verifier checked eight 640×400 PNGs and visible movement. A paired recording produced 16 files. No physical output topology was changed. There is no mirroring, continuous video recording or proof of physical scanout.
+- At 1280×800, the live verifier produced 26 frames in one child, with a 2.05 s cold frame and 314 ms median / 332 ms p95 over 22 warm saves. A separate two-output run killed only the identified nested Hyprland, refreshed and verified a new child. Across three sessions the tracked descendants exited and the owner returned to four descriptors. This is short-run evidence.
+- Twelve invalid-device starts passed with address, undefined-behavior and leak sanitizers. The previously reported 456-byte invalid-device leak did not recur. Real GPU shutdown still produced a **139,779-byte process-exit LeakSanitizer report** with direct allocations in Mesa EGL. A separate program using only wlroots renderer creation and destruction reproduced the identical result with both one and ten cycles. A pre-unload leak check returned zero. Calling eglReleaseThread separately did not change the exit report. This warrants upstream review. A clean native leak result cannot be claimed.
+- Temporary reload deliberately excludes commands, plugins, unresolved expressions, monitor changes and arbitrary Lua. A trial cannot reverse external side effects. Other readers can observe intermediate files during a multi-file transaction. Recovery needs an intact journal and backups.
+
+## Performance against Phase 8.5
+
+These are local medians in milliseconds. Both wheels ran under the same interpreter and dependencies with [tools/benchmark.py](tools/benchmark.py), the same fixture and temporary XDG locations. Each row uses 20 samples except simulation (8). Full analysis includes the index and configuration coverage. The latter now also measures editability and registration evidence. The OS cache was warm. Separate runs on a live laptop cannot resolve small timing differences reliably.
+
+| Workload | 31e6ef8 | Integrated |
+| --- | ---: | ---: |
+| Help to exit | 95.56 | 99.82 |
+| JSON check to exit | 170.87 | 174.36 |
+| Text check to exit | 209.80 | 218.89 |
+| Textual ready | 546.56 | 562.47 |
+| Simulation to exit | 707.00 | 734.37 |
+| Lua full | 1.33 | 0.99 |
+| Hyprlang full | 1.07 | 0.89 |
+| 100 files full | 9.97 | 9.71 |
+| 1,000 repeated executable bindings full | 28.27 | 18.83 |
+| 10,000 variable declarations full | 99.10 | 103.65 |
+
+The first merged run measured 31.52 ms for bindings and 1.60 ms for Lua. Caching repeated command parsing for one analysis and reusing offline metadata addressed those regressions. A selected command now constructs only its own argument parser. The help path still lists six additional commands. Cold process times increased 2–5% in these runs. Median peak RSS moved from 23.24 to 23.35 MiB for JSON, 58.39 to 58.62 MiB for the TUI and 96.76 to 96.91 MiB for simulation. The [older report](docs/phase-8.5.md) used another baseline and a legacy native binary.
+
+The integrated production tree has 15,107 Python lines, 156 C lines, 73 viewer HTML lines and 61 editor client lines, totaling **15,397 physical lines** including comments and blanks. Packaging scripts, tests, tools, bundled schema data, lockfiles and generated artifacts are excluded.
+
+## Reproduction
+
+Use the commands under [Development](README.md#development). For subprocess coverage, add `patch = subprocess` under `[run]` in a disposable coverage.py configuration, use an absolute source directory for `eidolon`, and combine the parallel data before reporting. Use `--backend nested` when testing GPU behavior. The experimental integrations are ready for manual feature-freeze review. Native exit allocations and remaining coverage gaps should be reviewed before release-candidate signoff.
 
 ---
 

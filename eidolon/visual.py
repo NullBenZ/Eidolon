@@ -85,12 +85,22 @@ def assignment(key, value):
     return "hl.config(" + expr + ")"
 
 
-def config(settings, screen, window_rules=()):
+def config(settings, screen, window_rules=(), layout=None):
     # Only registry keys and canonical literals reach Lua. No source fragments.
     lines = [
         f'hl.monitor({{output="",mode="{screen.w:d}x{screen.h:d}",position="0x0",transform={screen.transform:d},scale={float(screen.scale)}}})',
         "hl.config({animations={enabled=false},xwayland={enabled=false},misc={disable_watchdog_warning=true,disable_hyprland_logo=true,disable_splash_rendering=true},dwindle={force_split=2}})",
     ]
+    if layout and len(layout) > 1:
+        lines.pop(0)
+        for i, s in enumerate(layout, 1):
+            lines.append(
+                f'hl.monitor({{output="WAYLAND-{i}",mode="{s.w:d}x{s.h:d}",position="{s.x:d}x{s.y:d}",transform={s.transform:d},scale={float(s.scale)}}})'
+            )
+            title = ("Workspace", "Terminal", "Files")[i - 1]
+            lines.append(
+                f'hl.window_rule({{match={{title="^{title}$"}},monitor="WAYLAND-{i}"}})'
+            )
     for key in sorted(NESTED & settings.keys()):
         lines.append(assignment(key, settings[key]))
     lines.extend(rule for value in window_rules if (rule := window_rule(value)))
@@ -125,3 +135,64 @@ def transform(m):
     if m and (match := re.fullmatch(r"transform[,=]([0-7])", ",".join(m.extras))):
         return int(match[1])
     return 0
+
+
+def motion(cfg):
+    """Serialize only checked opening/fade leaves, never raw Lua."""
+    from .adapters.hyprland.parser import fields
+
+    enabled = literal(
+        "animations.enabled", cfg.effective.get("animations.enabled", "true")
+    )
+    lines = [f"hl.config({{animations={{enabled={enabled}}}}})"]
+    curves = {"default", "linear"}
+    for item in cfg.settings:
+        if item.setting not in {"bezier", "animation"}:
+            continue
+        args = fields(item.effective)
+        if item.setting == "bezier":
+            name = args[0]
+            points = [number(v) for v in args[1:]]
+            if (
+                len(points) != 4
+                or not re.fullmatch("[a-zA-Z0-9_]{1,48}", name)
+                or not all(p is not None and 0 <= p <= 1 for p in points)
+            ):
+                raise ValueError("Unsupported curve")
+            a, b, c, d = points
+            lines.append(
+                f'hl.curve("{name}",{{type="bezier",points={{{{{a},{b}}},{{{c},{d}}}}}}})'
+            )
+            curves.add(name)
+            continue
+        leaf = args[0]
+        if leaf not in {
+            "global",
+            "windows",
+            "windowsIn",
+            "windowsMove",
+            "fade",
+            "fadeIn",
+            "border",
+            "borderangle",
+        }:
+            continue
+        _, on, speed, curve, style = (args + [""] * 4)[:5]
+        on = literal("animations.enabled", on)
+        extra = ""
+        if on == "true":
+            value = number(speed)
+            if (
+                value is None
+                or not 0 < value <= 100
+                or curve not in curves
+                or not re.fullmatch(
+                    r"(?:slide|popin(?: (?:[0-9]{1,2}|100)%)?|once|loop)?", style
+                )
+            ):
+                raise ValueError("Unsupported animation speed, style or curve")
+            extra = f',speed={value},bezier="{curve}"'
+            if style:
+                extra += f',style="{style}"'
+        lines.append(f'hl.animation({{leaf="{leaf}",enabled={on}{extra}}})')
+    return "\n".join(lines)

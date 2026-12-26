@@ -198,7 +198,9 @@ class Live:
         if self.options.backend in {"auto", "nested"}:
             for retry in range(3):
                 try:
-                    if self.scene and layout != [self.scene.screen]:
+                    if self.scene and layout != getattr(
+                        self.scene, "layout", [self.scene.screen]
+                    ):
                         self.drop_scene()
                     if not self.scene:
                         self.scene = nested.LiveScene(

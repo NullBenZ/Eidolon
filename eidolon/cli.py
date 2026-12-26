@@ -6,15 +6,10 @@ import threading
 
 
 def analyze(args):
-    from pathlib import Path
+    from .analysis import analyze as analyze_file
 
-    from .adapters.hyprland import machine, run_checks, schema
-    from .adapters.hyprland.comparator import compact
-    from .adapters.hyprland.loader import load_config
-
-    cfg = load_config(args.path, args.root)
-    schema.attach(cfg, *schema.current())
-    findings = list(compact(run_checks(cfg, Path(cfg.root).parent, machine.monitors())))
+    analysis = analyze_file(args.path, args.root)
+    cfg, findings = analysis.cfg, analysis.findings
     if args.json:
         import json
         from dataclasses import fields
@@ -42,14 +37,13 @@ def analyze(args):
             )
         )
     else:
-        from .diagnostics import Diagnostics
         from .report import compact_path, say, show_finding, summary, unique
 
         say(f"Root · {compact_path(cfg.root)}")
         summary(cfg, findings)
         grouped = {}
         if not args.verbose:
-            for title, members in Diagnostics(cfg).groups(findings):
+            for title, members in analysis.index.groups(findings):
                 if len(members) > 1 and members[0].rule_id in {"HYP-001", "HYP-005"}:
                     for member in members:
                         grouped[id(member)] = (title, members)
@@ -94,6 +88,15 @@ def preview_command(args, options):
 
         prior = parse_config("")
     outputs = machine.monitors()
+    if args.frames:
+        if args.monitor or args.output:
+            raise ValueError(
+                "--frames needs its own directory without --monitor or --output"
+            )
+        from .preview import record_frames
+
+        record_frames(cfg, prior, args.frames, options, outputs, args.wallpaper)
+        return 0
     with ExitStack() as stack:
         output = args.output
         if not (
@@ -114,6 +117,7 @@ def preview_command(args, options):
             options,
             outputs,
             filename=compact_path(args.path),
+            monitor=args.monitor,
             warnings=[
                 f.evidence
                 for f in run_checks(cfg, Path(cfg.root).parent, outputs)
@@ -133,7 +137,13 @@ def arguments(argv):
     if (not argv or argv == ["--no-color"]) and compatible():
         argv = ["tui", *argv]
     verbs = parser.add_subparsers(dest="command")
-    for cmd, help_text in {
+    commands = {
+        "lsp": "Serve editor requests over stdio",
+        "try": "Edit and temporarily apply literal appearance settings",
+        "status": "Inspect pending recovery",
+        "history": "Show recent temporary transactions",
+        "rollback": "Restore the pending trial",
+        "recover": "Recover interrupted writes",
         "watch": "Open a live draft workspace",
         "tui": "Start an interactive configuration session",
         "analyze": "Inspect the configuration graph",
@@ -146,9 +156,13 @@ def arguments(argv):
         "doctor": "Inspect dependencies and compositor IPC",
         "preview": "Render an isolated desktop or a labeled simulation",
         "screenshot": "Capture the current desktop explicitly with grim",
-    }.items():
+    }
+    selected = argv[0] if argv else None
+    # Full command inventory for help and errors. Build just one parser otherwise.
+    for cmd in [selected] if selected in commands else commands:
+        help_text = commands[cmd]
         p = verbs.add_parser(cmd, help=help_text, description=help_text)
-        if argv and argv[0] == cmd:
+        if selected == cmd:
             command_options(p, cmd)
     if not argv or argv == ["--no-color"]:
         parser.print_help()
@@ -159,9 +173,18 @@ def arguments(argv):
 def command_options(p, cmd):
     from pathlib import Path
 
-    p.add_argument(
-        "--no-color", action="store_true", help="Disable terminal colors"
-    )
+    p.add_argument("--no-color", action="store_true", help="Disable terminal colors")
+    if cmd in {"status", "history", "rollback", "recover"}:
+        return
+    if cmd == "lsp":
+        p.add_argument("--stdio", action="store_true")
+        return
+    if cmd == "try":
+        p.add_argument("path")
+        p.add_argument("--root")
+        p.add_argument("--timeout", type=int, default=15)
+        p.add_argument("--editor")
+        return
     if cmd in {"tui", "watch"}:
         p.add_argument("path", nargs="?")
         p.add_argument("--root")
@@ -260,6 +283,12 @@ def command_options(p, cmd):
             help="Open the local PNG or HTML comparison with xdg-open",
         )
     if cmd == "preview":
+        p.add_argument("--monitor", help="Crop the layout to this enabled output")
+        p.add_argument(
+            "--frames",
+            type=Path,
+            help="Record private window opening frames to a new directory",
+        )
         p.add_argument("--before", help="Compare against another configuration")
         p.add_argument(
             "--compare",
@@ -302,7 +331,37 @@ def run(argv):
     from pathlib import Path
 
     cmd = args.command
+    if cmd == "lsp":
+        try:
+            from .lsp import serve
+        except ImportError:
+            print("Install eidolon[lsp] to run the language server", file=sys.stderr)
+            return 1
+        serve()
+        return 0
     try:
+        from . import storage
+
+        if cmd in {"status", "history", "rollback", "recover"}:
+            from .report import configure, say
+            from .trial import recover
+
+            configure(no_color=args.no_color)
+            lines = recover(cmd)
+            for line in lines:
+                say(line)
+            return int(any(line.startswith("Unresolved") for line in lines))
+        if storage.journal().exists():
+            from .trial import recover
+
+            try:
+                for line in recover("startup"):
+                    print(line, file=sys.stderr)
+            except (OSError, ValueError, RuntimeError):
+                print(
+                    "Recovery pending. Inspect eidolon status before saving.",
+                    file=sys.stderr,
+                )
         if hasattr(args, "path") and not args.path and cmd not in {"watch", "tui"}:
             from .capabilities import root
 
@@ -325,6 +384,10 @@ def run(argv):
         from .settings import load_settings
 
         configure(no_color=args.no_color)
+        if cmd == "try":
+            from .trial import interactive
+
+            return interactive(args)
         if cmd in {"tui", "watch"}:
             if not compatible():
                 say("Interactive mode needs a terminal. Try eidolon --help.")
@@ -382,7 +445,9 @@ def run(argv):
         if cmd == "doctor":
             from .core import handle_doctor
 
-            return handle_doctor(args.test_ai, settings, args.preview, args.gpu, args.json)
+            return handle_doctor(
+                args.test_ai, settings, args.preview, args.gpu, args.json
+            )
 
         from . import gpu
 

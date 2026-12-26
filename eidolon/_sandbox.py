@@ -53,6 +53,13 @@ def identity(pid):
         return sockets[0], controls[0]
 
 
+def query_geometry(rows):
+    return sorted(
+        tuple(m[k] for k in ("name", "width", "height", "x", "y", "scale", "transform"))
+        for m in rows
+    )
+
+
 def main(width, height, scale, transform, device, live=False):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (32 << 20, 32 << 20))
@@ -64,7 +71,13 @@ def main(width, height, scale, transform, device, live=False):
         children.append(p)
         return p
 
-    argv = ["/host/host", width, height]
+    spec = Path("/input/layout.json")
+    layout = (
+        json.loads(spec.read_text())
+        if spec.exists()
+        else [[int(width), int(height), float(scale), int(transform), 0, 0]]
+    )
+    argv = ["/host/host", *(str(d) for row in layout for d in row[:2])]
     if Path("/host/eidolon-build.json").is_file():
         argv.append(device)
     host = launch(argv, env=dict(os.environ, LD_LIBRARY_PATH="/host"))
@@ -93,17 +106,25 @@ def main(width, height, scale, transform, device, live=False):
         return json.loads(verify(ipc, hypr.pid, b"j/" + key.encode()))
 
     outputs = wait(lambda: query("monitors"), children)
-    if len(outputs) != 1 or not outputs[0]["name"].startswith("WAYLAND-"):
-        raise RuntimeError("Expected one virtual Wayland output")
-    m = outputs[0]
-    if (m["width"], m["height"]) != (int(width), int(height)) or abs(
-        m["scale"] - float(scale)
-    ) > 0.001:
-        raise RuntimeError(
-            f"Virtual output negotiated {m['width']}x{m['height']} at {m['scale']}"
+    for i in range(2, len(layout) + 1):
+        request = f"/output create wayland WAYLAND-{i}".encode()
+        if verify(ipc, hypr.pid, request).strip() != b"ok":
+            raise RuntimeError("Private Wayland backend rejected additional output")
+        outputs = wait(
+            lambda i=i: rows if len(rows := query("monitors")) == i else None, children
         )
-    if m["transform"] != int(transform):
-        raise RuntimeError("Output transform rejected")
+    outputs.sort(key=lambda m: m["name"])
+    if len(outputs) != len(layout):
+        raise RuntimeError("Unexpected output count")
+    for i, (m, (w, h, k, t, x, y)) in enumerate(zip(outputs, layout), 1):
+        if (
+            m["name"] != f"WAYLAND-{i}"
+            or (m["width"], m["height"], m["transform"], m["x"], m["y"])
+            != (w, h, t, x, y)
+            or abs(m["scale"] - k) > 0.001
+        ):
+            raise RuntimeError("Private output identity or geometry mismatch")
+    m = outputs[0]
     errors = list(filter(None, query("configerrors")))
     if errors:
         raise RuntimeError("Generated config rejected: " + errors[0][:220])
@@ -119,6 +140,23 @@ def main(width, height, scale, transform, device, live=False):
         clients.stdin.write(f"{i}\n".encode())
         clients.stdin.flush()
         wait(lambda i=i: len(mapped()) == i + 1, children)
+
+    if Path("/input/record").exists():
+        start = time.monotonic()
+        for _ in range(8):
+            verify(wl, hypr.pid)
+            frame = subprocess.check_output(
+                ["grim", "-l", "1", "-s", str(float(scale) / 2), "-o", m["name"], "-"],
+                env=env,
+                timeout=3,
+            )
+            sys.stdout.buffer.write(
+                struct.pack("!Id", len(frame), time.monotonic() - start)
+            )
+            sys.stdout.buffer.write(frame)
+            time.sleep(0.035)
+        sys.stdout.buffer.flush()
+        return
 
     def geometry():
         return sorted((c["title"], c["at"], c["size"]) for c in mapped())
@@ -152,10 +190,18 @@ def main(width, height, scale, transform, device, live=False):
             raise RuntimeError("Window placement or focus did not stabilize")
         if any(query("configerrors")):
             raise RuntimeError("Child rejected visual update")
+        if len({c["monitor"] for c in mapped()}) != len(layout):
+            raise RuntimeError("Sample windows did not span all virtual outputs")
+        if query_geometry(query("monitors")) != query_geometry(outputs):
+            raise RuntimeError("Private outputs changed")
         verify(wl, hypr.pid)
         ready = time.monotonic()
         image = subprocess.check_output(
-            ["grim", "-l", "1", "-s", scale, "-o", m["name"], "-"], env=env, timeout=4
+            ["grim", "-l", "1", "-s", scale, "-o", m["name"], "-"]
+            if len(layout) == 1
+            else ["grim", "-l", "1", "-s", "1", "-"],
+            env=env,
+            timeout=4,
         )
         if live:
             info = json.dumps(

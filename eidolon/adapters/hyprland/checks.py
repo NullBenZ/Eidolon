@@ -56,11 +56,24 @@ def check_duplicate_binds(config):
             where = ", ".join(f"{b.file}:{b.line_number}" for b in group[:12])
             if len(group) > 12:
                 where += f" and {len(group) - 12} more"
+            actions = {
+                (b.variant, b.dispatcher, b.arg, str(b.data.get("callback", "")))
+                for b in group
+            }
+            why = (
+                "same action"
+                if len(actions) == 1
+                else "different flags"
+                if len({b.variant for b in group}) > 1
+                else "multiple actions"
+            )
+            if any(b.reason for b in group):
+                why = "runtime behavior unresolved"
             for b in group:
                 yield finding(
                     b,
                     "HYP-001",
-                    f"Repeated binding {key} at {where}",
+                    f"Repeated binding {key} ({why}) at {where}",
                     "Check whether multiple dispatchers are intentional.",
                     Severity.WARNING,
                 )
@@ -198,7 +211,9 @@ def check_monitor_modes(config, monitors_info):
             )
 
 
-def executable(command: str) -> str | None:
+def executable(command: str, depth=0) -> str | None:
+    if depth > 3 or len(command) > 65536:
+        return None
     command = command.strip()
     if command.startswith("["):
         _, end, command = command.partition("]")
@@ -207,6 +222,12 @@ def executable(command: str) -> str | None:
     try:
         words = iter(shlex.split(command))
         for word in words:
+            if word.rpartition("/")[2] in {"sh", "bash", "dash", "zsh"}:
+                flag = next(words, "")
+                if flag == "-c" and (script := next(words, "")):
+                    if any(c in script for c in ";&|$<>\n\\`"):
+                        return None
+                    return executable(script, depth + 1)
             if word.startswith("PATH="):
                 return None
             if re.match(r"^[A-Za-z_]\w*=", word):
@@ -253,18 +274,20 @@ def executable(command: str) -> str | None:
             return str(Path(word).expanduser()) if word else None
     except (ValueError, RuntimeError):
         return None
+    return None
 
 
 def check_exec_commands(config):
     # PATH can change between analyses. Share only within this pass.
     which = lru_cache(maxsize=256)(shutil.which)
+    resolve = lru_cache(maxsize=256)(executable)
     for item in chain(config.execs, config.binds):
         if item.overridden or item.reason:
             continue
         if item.category == "Keybind" and item.dispatcher not in {"exec", "execr"}:
             continue
         command = item.command if item.category == "Startup" else item.arg
-        binary = executable(command)
+        binary = resolve(command)
         if not command.strip():
             yield finding(item, "HYP-CMD", "Missing command", "Supply an executable.")
         elif not binary or item.unresolved:
@@ -325,6 +348,19 @@ def check_settings(cfg):
                 severity=Severity.WARNING,
             )
         if s.reason and not s.problem:
+            if s.data.get("registered"):
+                yield finding(
+                    s,
+                    "HYP-REG",
+                    "Static callback registration found. Body not executed.",
+                    severity=Severity.INFO,
+                )
+            elif s.setting == "gesture" and s.data.get("action") == "callback":
+                issue = rules.specification(s, cfg.options)
+                if issue:
+                    yield finding(s, "HYP-VALUE", issue)
+                elif issue == "":
+                    yield fact(s, "Gesture callback registration shape checked")
             yield unknown(s, s.reason)
             continue
         if s.unresolved:
@@ -354,7 +390,14 @@ def check_settings(cfg):
         if s.category == "Keybind":
             issue = rules.binding(s)
             partial = True
-            if s.dispatcher in {"exec", "execr"} and not issue:
+            if s.dispatcher in {"exec", "execr"} and issue == "":
+                continue
+            if issue is None:
+                yield unknown(
+                    s,
+                    "Dispatcher or modifiers outside reference API · check plugin or version: "
+                    + s.dispatcher,
+                )
                 continue
         elif k in {"env", "envd"}:
             name, comma, _ = v.partition(",")
@@ -442,6 +485,31 @@ def check_settings(cfg):
                     issue = "Expected a string"
                 if kind == "boolean" and s.data["type"] != "bool":
                     issue = "Expected a Lua boolean"
+        if (
+            issue is None
+            and "." in k
+            and k not in cfg.options
+            and cfg.options
+            and k.partition(".")[0]
+            in {
+                "general",
+                "decoration",
+                "animations",
+                "input",
+                "dwindle",
+                "master",
+                "misc",
+            }
+        ):
+            yield finding(
+                s,
+                "HYP-OPTION",
+                "Option absent from reference schema: " + k,
+                "Check spelling and target version.",
+                Severity.WARNING,
+                Label.UNKNOWN,
+            )
+            continue
         if issue is None:
             yield unknown(
                 s,

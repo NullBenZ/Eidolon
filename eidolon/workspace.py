@@ -13,8 +13,8 @@ from .adapters.hyprland import schema
 from .adapters.hyprland.comparator import review_changes
 from .adapters.hyprland.loader import load_config, snapshot
 from .adapters.hyprland.values import validate
+from .analysis import Analysis, analyze
 from .diff import compute_diff
-from .tui.session import Analysis, analyze
 
 
 @dataclass

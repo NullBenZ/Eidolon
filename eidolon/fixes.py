@@ -101,9 +101,7 @@ def monitor_choices(s, prior, ids, monitors, outputs, offer):
                 value = f"{item.resolution}@{item.refresh_rate:g}"
                 if mode(value):
                     offer("mode", value, "Use " + value)
-        if prior and (
-            mode(prior.resolution) or prior.resolution == "preferred"
-        ):
+        if prior and (mode(prior.resolution) or prior.resolution == "preferred"):
             offer("mode", prior.resolution, "Restore " + prior.resolution)
     if "HYP-SCALE" in ids:
         offer("scale", "1", "Use scale 1")
@@ -141,13 +139,16 @@ def alternatives(old, new, path, data, findings, monitors):
         rules.setdefault((f.source, f.line_number, f.title), set()).add(f.rule_id)
     fixes = []
     types = installed_types()
-    known = BOOLEANS | INTS | GAPS | NESTED | types.keys()
+    known = new.options.keys() or (BOOLEANS | INTS | GAPS | NESTED | types.keys())
     for s in new.settings:
         if (
             s.overridden
             or s.dependencies
             or s.unresolved
-            or s.problem
+            or (
+                s.problem
+                and not (s.setting == "source" and s.problem == "Missing source")
+            )
             or s.reason
             or s.derived
             or s.scope
@@ -158,6 +159,39 @@ def alternatives(old, new, path, data, findings, monitors):
         monitor = s.category == "Monitor"
         ids = rules.get((s.file, s.line_number, s.setting), set())
         key = s.setting
+        if (
+            "HYP-006" in ids
+            and s.setting == "source"
+            and re.fullmatch(r"[\w-]+\.conf", s.value)
+        ):
+            from itertools import islice
+
+            entries = list(islice(path.parent.iterdir(), 513))
+            if len(entries) > 512:
+                continue
+            names = [
+                p.name
+                for p in entries
+                if p != path
+                and p.suffix == ".conf"
+                and not p.is_symlink()
+                and p.is_file()
+                and re.fullmatch(r"[\w-]+\.conf", p.name)
+            ]
+            candidates = get_close_matches(s.value, names, n=2, cutoff=0.86)
+            if len(candidates) == 1:
+                value = s.value.encode()
+                if data[s.start_byte : s.end_byte].count(value) == 1:
+                    pos = data.index(value, s.start_byte, s.end_byte)
+                    fixes.append(
+                        Fix(
+                            f"Use source {candidates[0]}",
+                            pos,
+                            pos + len(value),
+                            value,
+                            candidates[0].encode(),
+                        )
+                    )
         if "HYP-005" in ids:
             fixes.extend(executable_fixes(s, data))
         if (
@@ -209,7 +243,12 @@ def alternatives(old, new, path, data, findings, monitors):
             monitor_choices(s, prior, ids, monitors or (), new.monitors, offer)
         elif "HYP-VALUE" in ids:
             values = []
-            if key in BOOLEANS or types.get(key) == "boolean":
+            meta = new.options.get(key, {})
+            if (
+                key in BOOLEANS
+                or meta.get("type") == "boolean"
+                or types.get(key) == "boolean"
+            ):
                 values = ["true", "false"]
             elif key in OPACITY:
                 values = ["1.0"]
@@ -219,6 +258,10 @@ def alternatives(old, new, path, data, findings, monitors):
                 or key in {"decoration.rounding_power", "master.mfact"}
             ):
                 values = ["1"]
+            for bound in ("minimum", "maximum"):
+                value = meta.get(bound)
+                if value is not None and validate(key, str(value), new.options) == "":
+                    values.append(str(value))
             for value in values:
                 offer("value", value, f"Set {key} to {value}")
             if (
@@ -311,7 +354,7 @@ def executable_fixes(item, data):
     ]
 
 
-def literal_change(item, data, value, options=None):
+def literal_change(item, data, value, options=None, *, trees=None):
     if (
         item.dependencies
         or item.unresolved
@@ -328,10 +371,12 @@ def literal_change(item, data, value, options=None):
         from .adapters.hyprland.lua import LANGUAGE, TreeParser
 
         # A field inside a shared table, callback or loop is not a direct setting.
-        node = (
-            TreeParser(LANGUAGE)
-            .parse(data)
-            .root_node.descendant_for_byte_range(item.start_byte, item.end_byte)
+        if trees is None:
+            trees = {}
+        if item.file not in trees:
+            trees[item.file] = TreeParser(LANGUAGE).parse(data)
+        node = trees[item.file].root_node.descendant_for_byte_range(
+            item.start_byte, item.end_byte
         )
         direct = node
         while node and node.type in {"field", "table_constructor", "arguments"}:

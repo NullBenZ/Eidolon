@@ -7,17 +7,18 @@ native=
 dry=
 for arg in "$@"; do
     case "$arg" in
-        minimal|standard|full|dev) mode=$arg ;;
+        minimal|standard|full|dev|lsp) mode=$arg ;;
         --non-interactive) ;;
         --arch-bundle) native=$arg ;;
         --dry-run) dry=1 ;;
-        *) echo 'Usage: ./install.sh [minimal|standard|full|dev] [--arch-bundle] [--dry-run] [--non-interactive]' >&2; exit 2 ;;
+        *) echo 'Usage: ./install.sh [minimal|standard|full|dev|lsp] [--arch-bundle] [--dry-run] [--non-interactive]' >&2; exit 2 ;;
     esac
 done
 python=${PYTHON:-python3}
 "$python" -c 'import platform,sys,venv; print(platform.system(), platform.machine(),sys.version.split()[0]);sys.exit(0 if sys.version_info >= (3,10) and sys.platform=="linux" else "Need Linux and Python 3.10+ with venv")'
 case $mode in
     minimal) spec=. ;;
+    lsp) spec='.[lsp]' ;;
     dev) spec='.[dev]' ;;
     *) spec='.[ai,tui]' ;;
 esac

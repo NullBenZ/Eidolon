@@ -144,16 +144,55 @@ def execute(cmd, timeout, cancel=None):
 def validate_layout(layout):
     if problem := missing():
         raise RuntimeError(problem)
-    if len(layout) != 1:
-        raise ValueError("Nested rendering needs one enabled display")
-    screen = layout[0]
-    if screen.width < 640 or screen.height < 360:
-        raise ValueError("Need a logical workspace of at least 640x360")
-    return screen
+    if not 1 <= len(layout) <= 3:
+        raise ValueError("Nested rendering needs one to three enabled outputs")
+    if any(
+        s.w < 320
+        or s.h < 240
+        or s.width < 640
+        or s.height < 360
+        or not 0.5 <= s.scale <= 4
+        or max(s.w, s.h) > 3840
+        or s.w * s.h > 5200000
+        for s in layout
+    ):
+        raise ValueError("Invalid mode or logical workspace under 640x360")
+    if (
+        sum(s.w * s.h for s in layout) > 10_000_000
+        or sum(s.width * s.height for s in layout) > 12_000_000
+    ):
+        raise ValueError("Combined virtual output budget exceeded")
+    if len(layout) > 1:
+        if any(
+            abs(s.x) > 16384 or abs(s.y) > 16384 or s.width % 1 or s.height % 1
+            for s in layout
+        ):
+            raise ValueError("Need integral logical coordinates within 16384")
+        width, height = extent(layout)
+        if max(width, height) > 8192 or width * height > 7_500_000:
+            raise ValueError("Excessive combined layout extent")
+    return layout[0]
 
 
-def check_dimensions(image, screen):
-    expected = (screen.h, screen.w) if screen.transform % 2 else (screen.w, screen.h)
+def extent(layout):
+    if len(layout) == 1:
+        s = layout[0]
+        return (s.h, s.w) if s.transform % 2 else (s.w, s.h)
+    return (
+        round(max(s.x + s.width for s in layout) - min(s.x for s in layout)),
+        round(max(s.y + s.height for s in layout) - min(s.y for s in layout)),
+    )
+
+
+def describe(folder, layout):
+    if len(layout) > 1:
+        (folder / "layout.json").write_text(
+            json.dumps([[s.w, s.h, s.scale, s.transform, s.x, s.y] for s in layout])
+        )
+
+
+def check_dimensions(image, layout):
+    expected = extent(layout)
     if image.size != expected:
         raise ValueError(f"Unexpected capture dimensions {image.size}")
 
@@ -174,6 +213,7 @@ def render(
     gpu_path="",
     selected=None,
     cancel=None,
+    animation=None,
 ):
     from PIL import Image
 
@@ -181,9 +221,16 @@ def render(
     with tempfile.TemporaryDirectory(prefix="eidolon-scene-", dir=sessions()) as tmp:
         folder = Path(tmp)
         prepare(folder, background)
+        describe(folder, layout)
         if fullscreen:
             (folder / "fullscreen").touch()
-        (folder / "config.lua").write_text(config(settings, screen, window_rules))
+        text = config(settings, screen, window_rules, layout)
+        if animation is not None:
+            from .visual import motion
+
+            text += "\n" + motion(animation)
+            (folder / "record").touch()
+        (folder / "config.lua").write_text(text)
         errors = []
         deadline = time.monotonic() + timeout
         installed = native.host()
@@ -204,8 +251,38 @@ def render(
         else:
             raise RuntimeError("; ".join(errors))
 
+        if animation is not None:
+            stream = io.BytesIO(data)
+            frames = []
+            for _ in range(8):
+                header = stream.read(12)
+                if len(header) != 12:
+                    raise ValueError("Missing animation frames")
+                size, elapsed = struct.unpack("!Id", header)
+                if (
+                    not math.isfinite(elapsed)
+                    or elapsed < 0
+                    or (frames and elapsed < frames[-1][0])
+                ):
+                    raise ValueError("Invalid animation timing")
+                if not 0 < size <= 5 << 20:
+                    raise ValueError("Excessive animation frame")
+                with Image.open(
+                    io.BytesIO(stream.read(size)), formats=["PNG"]
+                ) as frame:
+                    if any(
+                        abs(2 * actual - full) > 1
+                        for actual, full in zip(frame.size, extent(layout))
+                    ):
+                        raise ValueError("Unexpected animation dimensions")
+                    if frame.width * frame.height > 1_000_000:
+                        raise ValueError("Excessive animation dimensions")
+                    frames.append((elapsed, frame.convert("RGB")))
+            if stream.read(1):
+                raise ValueError("Unexpected animation data")
+            return frames
         with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
-            check_dimensions(im, screen)
+            check_dimensions(im, layout)
             if selected is not None and not selected:
                 selected.append(device)
             return im.convert("RGB")
@@ -216,6 +293,7 @@ class LiveScene:
 
     def __init__(self, layout, background, options, cancel):
         self.screen = validate_layout(layout)
+        self.layout = layout
         self.timeout = options.timeout
         self.cancel = cancel
         self.devices = gpu.candidates(options.gpu)[:8]
@@ -225,6 +303,7 @@ class LiveScene:
         self.folder = Path(self.temp.name)
         try:
             prepare(self.folder, background)
+            describe(self.folder, layout)
         except BaseException:
             self.temp.cleanup()
             raise
@@ -285,14 +364,14 @@ class LiveScene:
             raise ValueError("Invalid frame timings")
         data = self.read(size, deadline)
         with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
-            check_dimensions(im, self.screen)
+            check_dimensions(im, self.layout)
             im.verify()
         self.identity = (sig, pid)
         self.timings = dict(zip(("update", "settle", "capture"), times, strict=True))
         return bytes(data)
 
     def render(self, settings, rules=()):
-        text = config(settings, self.screen, rules)
+        text = config(settings, self.screen, rules, self.layout)
         temp = self.folder / "next"
         temp.write_text(text + "\nhl.config({misc={disable_autoreload=true}})\n")
         temp.replace(self.folder / "config.lua")

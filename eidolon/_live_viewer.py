@@ -23,7 +23,7 @@ canvas = Gtk.DrawingArea()
 box.pack_start(canvas, True, True, 0)
 status = Gtk.Label(xalign=0, margin=6, ellipsize=3)
 box.pack_start(status, False, False, 0)
-images = {}
+images: dict = {}
 mode = "Draft"
 pending = b""
 

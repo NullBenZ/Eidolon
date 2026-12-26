@@ -41,6 +41,8 @@ def screens(config, monitors):
         pos = m.position
         if pos in AUTO and mode(res) and scale_value(scale):
             w, h, _ = mode(res)
+            if visual.transform(m) % 2:
+                w, h = h, w
             x = max((s.x + s.width for s in result), default=0)
             y = 0
             if "left" in pos:
@@ -52,6 +54,19 @@ def screens(config, monitors):
                     if "up" in pos
                     else max((s.y + s.height for s in result), default=0)
                 )
+            if "center" in pos and result:
+                if "up" in pos or "down" in pos:
+                    x = (
+                        min(m.x for m in result)
+                        + max(m.x + m.width for m in result)
+                        - w / float(scale)
+                    ) / 2
+                else:
+                    y = (
+                        min(m.y for m in result)
+                        + max(m.y + m.height for m in result)
+                        - h / float(scale)
+                    ) / 2
             pos = f"{round(x)}x{round(y)}"
         item = screen(m.name, res, pos, scale)
         if (
@@ -147,6 +162,11 @@ def changes(cfg, prior):
             (keys if len(right) > 1 else unsupported).add("position")
         if a.extras != b.extras and not (visual.transform(a) or visual.transform(b)):
             unsupported.add("monitor extras")
+    if any(
+        m.extras and not visual.transform(m) and m.extras != ["transform", "0"]
+        for m in right.values()
+    ):
+        unsupported.add("monitor extras including mirroring")
     if visual.rules(cfg) != visual.rules(prior):
         keys.add("window rules")
     if prior:
@@ -311,6 +331,7 @@ def display(
     warnings=(),
     notify=say,
     cancel=None,
+    monitor=None,
 ):
     started = time.monotonic()
     keys, skipped = changes(cfg, prior)
@@ -335,6 +356,24 @@ def display(
         notify=notify,
         cancel=cancel,
     )
+    if monitor:
+        for i, (im, layout) in enumerate(zip(images, layouts)):
+            screen = next((m for m in layout if m.name == monitor), None)
+            if not screen:
+                raise ValueError("Selected output missing or disabled")
+            left = min(m.x for m in layout)
+            top = min(m.y for m in layout)
+            sx = im.width / (max(m.x + m.width for m in layout) - left)
+            sy = im.height / (max(m.y + m.height for m in layout) - top)
+            x, y = round((screen.x - left) * sx), round((screen.y - top) * sy)
+            images[i] = im.crop(
+                (
+                    x,
+                    y,
+                    x + max(1, round(screen.width * sx)),
+                    y + max(1, round(screen.height * sy)),
+                )
+            )
     skipped.update(omitted_effects(configs, keys, label))
     if (
         prior
@@ -456,3 +495,34 @@ def check_cancel(cancel):
 
     if cancel.is_set():
         raise CancelledError()
+
+
+def record_frames(cfg, prior, path, options, monitors, wallpaper):
+    if options.backend not in {"auto", "nested"}:
+        raise ValueError("Animation frames require the private nested compositor")
+    path = path.expanduser()
+    path.mkdir(mode=0o700)
+    for label, config in (("before", prior), ("after", cfg)):
+        if not config:
+            continue
+        layout = screens(config, monitors)
+        if len(layout) != 1 or layout[0].w * layout[0].h > 3_000_000:
+            raise ValueError("Recording needs a single output up to 3 MP")
+        frames = nested.render(
+            config.effective,
+            layout,
+            background_image(wallpaper or options.wallpaper),
+            options.timeout,
+            visual.rules(config),
+            gpu_path=options.gpu,
+            animation=config,
+        )
+        for i, (elapsed, image) in enumerate(frames):
+            save(
+                image,
+                path / f"{label}-{i}-{round(1000 * elapsed)}ms.png",
+                "COMPOSITOR RENDERED · window opening",
+            )
+        say(
+            f"{label} · 8 half-resolution samples over {frames[-1][0]:.2f}s · window opening only"
+        )

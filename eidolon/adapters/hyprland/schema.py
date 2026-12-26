@@ -41,9 +41,13 @@ def _types(path, mtime):
     return {}
 
 
-def installed_types():
+def stub_version():
     path = stub()
-    return _types(path, path.stat().st_mtime_ns if path else None)
+    return (path, path.stat().st_mtime_ns) if path else (None, None)
+
+
+def installed_types():
+    return _types(*stub_version())
 
 
 def schema(version="", runtime=None, *, legacy=False):
@@ -111,10 +115,19 @@ def dispatchers():
     return frozenset(result)
 
 
+@lru_cache(maxsize=2)
+def _reference(legacy, stub_key):
+    # Same lifetime as the parsed stub. Never cache compositor metadata.
+    return schema(legacy=legacy)
+
+
 def attach(config, version=None, runtime=None):
     config.schema_version = version or ""
     legacy = config.root.endswith(".conf")
-    config.options = schema(config.schema_version, runtime, legacy=legacy)
+    if not version and runtime is None:
+        config.options = _reference(legacy, None if legacy else stub_version())
+    else:
+        config.options = schema(config.schema_version, runtime, legacy=legacy)
     config.schema_reference = (
         "0.54.0"
         if legacy or config.schema_version.startswith("0.54.")

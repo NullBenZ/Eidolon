@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from eidolon.models import Finding, Label, Severity
 
 from .checks import executable, finding, unknown
-from .models import HyprlandConfig
+from .models import BindDirective, HyprlandConfig, MonitorDirective, UnknownDirective
 from .values import VISUAL
 
 
@@ -25,14 +25,14 @@ class ConfigChange:
 def group(config: HyprlandConfig):
     groups = defaultdict(list)
     for s in config.settings:
-        key = s.setting
+        key: str | tuple[str, str] = s.setting
         state = s.effective
-        if s.category == "Monitor":
+        if isinstance(s, MonitorDirective):
             key = s.name or "All"
             state = f"Res: {s.resolution} | Pos: {s.position} | Scale: {s.scale}"
             if s.extras:
                 state += " | " + ",".join(s.extras)
-        elif s.category == "Keybind":
+        elif isinstance(s, BindDirective):
             key = s.signature
             state = (
                 ("" if s.variant == "bind" else s.variant + " ")
@@ -43,7 +43,7 @@ def group(config: HyprlandConfig):
             ).strip()
             if s.overridden:
                 state += " (unbound)"
-        elif s.category == "Unknown":
+        elif isinstance(s, UnknownDirective):
             key = (s.setting, s.raw_line.strip())
             state = (
                 s.content

@@ -18,13 +18,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+lsp = ["pygls>=2.1,<3"]
 ai = ["httpx>=0.27"]
 tui = ["textual>=8.2,<9", "tomlkit>=0.13"]
 dev = [
+    "pygls>=2.1,<3",
     "textual>=8.2,<9", "tomlkit>=0.13",
     "httpx>=0.27",
     "pytest>=7.0.0",
-    "ruff", "build", "setuptools", "wheel",
+    "ruff", "mypy", "coverage", "build", "setuptools", "wheel",
 ]
 
 [project.scripts]
@@ -32,3 +34,11 @@ eidolon = "eidolon.cli:main"
 
 [tool.setuptools.package-data]
 eidolon = ["host.c", "viewer.html", "schema/*.json", "schema/*.txt"]
+
+[tool.setuptools.packages.find]
+include = ["eidolon*"]
+
+# The sandbox clients import PyGObject from the system Python.
+[[tool.mypy.overrides]]
+module = ["gi", "gi.repository"]
+ignore_missing_imports = true

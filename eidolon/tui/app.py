@@ -621,6 +621,8 @@ class Eidolon(LiveShell):
                 ("Discard draft", self.discard),
             ]
         )
+        if not d.restore:
+            rows.append(("Try temporarily", self.try_menu))
         self.choose("Review", rows)
 
     def raw(self):

@@ -362,7 +362,7 @@ def changes_to_ai_items(changes):
             if not re.fullmatch(r"[\w.-]{1,64}", c.item_id, re.ASCII):
                 continue
 
-            def safe(v):
+            def safe(v, key=c.item_id):
                 return v is None or bool(
                     re.fullmatch(
                         r"(?:Res: )?[0-9x@.]+(?: \| Pos: [\w-]+ \| Scale: [\w.]+)?", v

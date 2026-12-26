@@ -6,21 +6,22 @@ from itertools import islice
 from pathlib import Path
 
 from eidolon.paths import config_home
-from eidolon.storage import digest, read_config
+from eidolon.storage import MAX_FILE, digest, read_config
 
 from .models import HyprlandConfig, SourceDirective
 from .parser import Parser
 
 
 class Loader:
-    def __init__(self, root: Path, overlays: dict[Path, bytes]):
+    def __init__(self, root: Path, overlays: dict[Path, bytes], boundary=None):
+        self.boundary = boundary
         self.root = root
         self.overlays = overlays
         self.parser = Parser(self.include)
         self.cfg = self.parser.config
         self.cfg.root = str(root)
-        self.stack = []
-        self.required = {}
+        self.stack: list[Path] = []
+        self.required: dict[Path, str] = {}
         self.parser.search = [
             str(root.parent / "?.lua"),
             str(root.parent / "?/init.lua"),
@@ -60,7 +61,7 @@ class Loader:
                     ):
                         item.reason = "Lua module outside configuration tree or unsupported extension"
                         continue
-                    if path.is_file():
+                    if path.is_file() or path.resolve() in self.overlays:
                         paths = [path]
                         item.reason = ""
                         break
@@ -70,7 +71,23 @@ class Loader:
                 pattern = Path(item.path).expanduser()
                 if not pattern.is_absolute():
                     pattern = Path(item.file).parent / pattern
+                if self.boundary and (
+                    glob.has_magic(str(pattern.parent))
+                    or not pattern.parent.resolve().is_relative_to(self.boundary)
+                ):
+                    item.reason = "Source outside editor workspace or dynamic directory"
+                    return
                 paths = sorted(Path(p) for p in islice(glob.iglob(str(pattern)), 513))
+                if self.boundary:
+                    paths = sorted(
+                        set(paths)
+                        | {
+                            p
+                            for p in self.overlays
+                            if p.parent == pattern.parent.resolve()
+                            and p.match(pattern.name)
+                        }
+                    )
             if len(paths) > 512:
                 raise ValueError("Too many include matches")
             if not paths:
@@ -82,7 +99,10 @@ class Loader:
             for path in paths:
                 item.targets.append(str(path))
                 self.cfg.graph[item.file].append(str(path))
-                real = path.resolve(strict=True)
+                real = path.resolve()
+                if self.boundary and not real.is_relative_to(self.boundary):
+                    item.reason = "Source outside editor workspace"
+                    continue
                 if item.setting == "loadfile":
                     item.reason = "loadfile reference only, chunk was not run"
                     continue
@@ -102,15 +122,31 @@ class Loader:
         except (OSError, RuntimeError, UnicodeError) as exc:
             item.problem = f"Cannot read include ({type(exc).__name__})"
 
+    def load(self):
+        try:
+            self.visit(self.root, self.root.resolve(strict=self.boundary is None))
+            return self.cfg
+        finally:
+            # Both CLI loads and unsaved editor snapshots own their parser.
+            self.parser.include = None
+            self.parser.lua = None
+
     def visit(self, path: Path, real: Path):
         self.count += 1
         if self.count > 512 or len(self.stack) >= 48:
             raise ValueError("Include count or depth limit exceeded")
-        data = read_config(real)
+        if self.boundary and not real.is_relative_to(self.boundary):
+            raise ValueError("File outside editor workspace")
+        overlay = self.overlays.get(real)
+        if overlay is not None and (len(overlay) > MAX_FILE or b"\0" in overlay):
+            raise ValueError("Expected text up to 4 MiB")
+        # Editor buffers can be new. Saveable drafts need the on-disk identity.
+        data = overlay if self.boundary and overlay is not None else read_config(real)
         identity = (str(real), digest(data))
         if self.cfg.files.setdefault(str(path), identity) != identity:
             raise ValueError(f"Conflict while reading {path}")
-        data = self.overlays.get(real, data)
+        if overlay is not None:
+            data = overlay
         self.size += len(data)
         if self.size > 16 * 1024 * 1024:
             raise ValueError("Include size limit exceeded")
@@ -152,15 +188,11 @@ def load_config(
     for candidate in dict.fromkeys(candidates):
         loader = Loader(candidate, overlays)
         try:
-            loader.visit(candidate, candidate.resolve(strict=True))
+            loader.load()
         except (OSError, ValueError, RuntimeError):
             if root or candidate == path:
                 raise
             continue
-        finally:
-            # Release the include callback and Lua engine cycles between analyses.
-            loader.parser.include = None
-            loader.parser.lua = None
         if any(real == str(target) for real, _ in loader.cfg.files.values()):
             return loader.cfg
     raise ValueError(f"{path} is not reachable from root {root}. Check source paths.")

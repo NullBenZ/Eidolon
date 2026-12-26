@@ -116,6 +116,8 @@ def _explain(provider, changes, cache):
         return
     key = repr(items)
     if key not in cache:
+        if len(cache) >= 16:
+            cache.pop(next(iter(cache)))
         try:
             cache[key] = provider.explain(items)
         except KeyboardInterrupt:
@@ -350,7 +352,7 @@ def handle_edit(
     settings = settings or Settings()
     content = original.decode()
     editing = request is None
-    cache = {}
+    cache: dict = {}
     if not editing:
         if no_ai:
             say("The suggest command needs AI.")

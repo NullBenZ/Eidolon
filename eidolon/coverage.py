@@ -15,6 +15,12 @@ from .report import compact_path, say
 
 METRICS = (
     "total",
+    "parsed",
+    "editable",
+    "visual",
+    "runtime_candidates",
+    "runtime_effects_unknown",
+    "registrations",
     "recognized",
     "resolved",
     "validated",
@@ -33,6 +39,7 @@ def measure(cfg, findings):
     rows = defaultdict(lambda: dict.fromkeys(METRICS, 0))
     details = []
     failed = set()
+    texts, trees = {}, {}
     for s in cfg.settings:
         if s.derived:
             continue
@@ -55,6 +62,30 @@ def measure(cfg, findings):
         status = "partial" if partial else "validated" if checked else "unknown"
         row = rows[s.category]
         row["total"] += 1
+        row["parsed"] += int(not s.problem or s.category == "Source" and bool(s.path))
+        if s.data.get("registered"):
+            row["registrations"] += 1
+        if s.reason or s.unresolved:
+            row["runtime_effects_unknown"] += 1
+        if resolved and not s.overridden:
+            option = cfg.options.get(s.setting)
+            if s.category == "Keybind" or (
+                option and option.get("type") in {"integer", "number", "string", "boolean"}
+            ):
+                row["runtime_candidates"] += 1
+            visual = option and option.get("preview")
+            if visual:
+                row["visual"] += 1
+            if visual and not s.dependencies and s.start_byte is not None:
+                from .fixes import literal_change
+
+                try:
+                    if s.file not in texts:
+                        texts[s.file] = cfg.source_text[s.file].encode()
+                    literal_change(s, texts[s.file], s.value, cfg.options, trees=trees)
+                    row["editable"] += 1
+                except (KeyError, ValueError):
+                    pass
         row["recognized"] += int(recognized)
         row["resolved"] += int(resolved)
         row["unsupported"] += int(not recognized)
@@ -240,6 +271,11 @@ def report(args):
         )
     say(
         f"Unsupported · {data['totals']['unsupported']}   Unresolved dependencies · {data['totals']['unresolved_dependencies']}   {data['elapsed_ms']} ms"
+    )
+    say(
+        " · ".join(
+            f"{key.replace('_', ' ')} {data['totals'][key]}" for key in METRICS[1:7]
+        )
     )
     if args.live:
         say(json.dumps(data["live"]))

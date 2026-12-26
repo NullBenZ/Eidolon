@@ -587,3 +587,23 @@ def test_live_toggle_color_and_safe_discard(root):
     settings = Settings()
     settings.preview.enabled = False
     run(scenario, root, settings)
+
+
+def test_try_draft_and_rollback(tmp_path, monkeypatch):
+    monkeypatch.delenv("HYPRLAND_INSTANCE_SIGNATURE", raising=False)
+    target = tmp_path / "hyprland.conf"
+    target.write_text("general:gaps_in=3\n")
+
+    async def scenario(a, p):
+        await send(a, p, "/check")
+        a.review(session.Draft(a.base, target, b"general:gaps_in=7\n"))
+        await send(a, p, "/try")
+        assert a.prompt
+        await send(a, p, "TRY")
+        assert a.trial_tx and target.read_text() == "general:gaps_in=7\n"
+        await p.press("enter")
+        assert a.trial_tx
+        await send(a, p, "/rollback")
+        assert not a.trial_tx and target.read_text() == "general:gaps_in=3\n"
+
+    run(scenario, target)

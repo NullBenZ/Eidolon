@@ -118,7 +118,7 @@ def binding(e, node, args):
         name = action.name
         if name in {"exec_cmd", "exec_raw"}:
             try:
-                command = scalar(action.args[0])
+                command = scalar(action.args[0]) if action.args else ""
             except Dynamic as exc:
                 command = ""
                 reason = "Unresolved command · " + str(exc)
@@ -152,6 +152,7 @@ def binding(e, node, args):
     )
     if isinstance(action, Function):
         e.budget.allocate(action.body.end_byte - action.body.start_byte)
+        item.data["registered"] = True
         item.data["callback"] = {
             "file": action.file,
             "line": action.body.start_point.row + 1,
@@ -226,6 +227,11 @@ def registration(e, node, name, args):
             "event",
             event,
             reason="" if startup else "Event handler requires live state",
+            data={
+                "registered": bool(
+                    event and len(args) == 2 and isinstance(args[1], Function)
+                )
+            },
         )
         if startup:
             e.invoke(args[1], [], True)
@@ -284,6 +290,17 @@ def registration(e, node, name, args):
             ),
             data=plain(opts, e.budget),
         )
+    elif name == "hl.gesture" and isinstance(args[0].get("action"), Function):
+        spec = {k: plain(v, e.budget) for k, v in args[0].items() if k != "action"}
+        spec["action"] = "callback"
+        e.add(
+            node,
+            "gesture",
+            json.dumps(spec),
+            data=spec,
+            reason="Gesture callback requires runtime state",
+        )
+        return SymbolicHandle
     elif name in RULES:
         try:
             data = plain(table(args[0]), e.budget)

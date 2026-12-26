@@ -39,7 +39,95 @@ class LiveShell(Controls, Shell):
             )
         return super().check_action(action, parameters)
 
+    trial_tx = None
+
+    def try_menu(self, revision=None):
+        from .. import trial
+
+        def apply(text):
+            if text != "TRY":
+                self.note("Trial cancelled")
+                return
+
+            def work():
+                if self.live:
+                    w = self.live.work
+                    with w.lock:
+                        w.check(revision)
+                        tx = trial.start(w.base, w.analysis)
+                        w.applied = True
+                    self.close_live()
+                else:
+                    tx = trial.start(self.draft.base, self.draft.analysis)
+                return tx
+
+            def ready(tx):
+                self.draft = self.base = None
+                self.home()
+                self.trial_tx = tx
+                self.note(tx["notice"])
+                self.note(
+                    "Temporary configuration active · /confirm to keep or /rollback to restore",
+                    "warning",
+                )
+                self.tick_trial()
+
+            self.start("Preparing recovery watchdog", work, ready, write=True)
+
+        self.ask(
+            "Type TRY for 15 seconds · entire graph must be literal visual settings",
+            apply,
+        )
+
+    def tick_trial(self):
+        from .. import trial
+
+        tx = self.trial_tx
+        if tx is None:
+            return
+        if trial.remaining(tx):
+            self.draw()
+            self.set_timer(1, self.tick_trial)
+        else:
+            self.trial_tx = None
+            self.draw()
+            self.note("Expired · check eidolon history for recovery results")
+
     def live_command(self, name, arg):
+        if name in {"confirm", "rollback"}:
+            from .. import trial
+
+            if not self.trial_tx:
+                self.note("No trial in this session · use eidolon status")
+            else:
+                token = self.trial_tx["id"]
+
+                def done(lines):
+                    self.trial_tx = None
+                    self.read("Temporary settings", lines)
+
+                self.start(
+                    "Finishing trial",
+                    partial(trial.finish, token, name == "confirm"),
+                    done,
+                    write=True,
+                )
+            return True
+        if name == "try":
+            if self.live:
+                self.start(
+                    "Reviewing trial",
+                    self.live.work.review,
+                    partial(self.live_review, name),
+                )
+            elif self.draft and not self.draft.restore:
+                self.review()
+                self.try_menu()
+            elif not self.draft:
+                self.execute("edit", arg)
+            else:
+                self.blocked()
+            return True
         if name == "recover" and not self.live and not self.draft:
             self.recovery()
         elif name in {"watch", "appearance", "files"} and not self.live:
@@ -367,10 +455,13 @@ class LiveShell(Controls, Shell):
                     "Apply reviewed files",
                     partial(self.live_apply, revision, diffs, fresh),
                 ),
+                ("Try temporarily", partial(self.try_menu, revision)),
                 ("Discard workspace", self.end_live),
             ]
         )
         self.choose(f"Review revision {revision}", rows)
+        if name == "try":
+            self.try_menu(revision)
         if name == "diff":
             self.read("Live diff", combined)
         if name == "apply":
@@ -449,6 +540,11 @@ class LiveShell(Controls, Shell):
         import json
 
         rows = json.loads(data)
+        if isinstance(rows, dict):
+            from .. import trial
+
+            self.read("Trial recovery", trial.recover("recover"))
+            return
         if not isinstance(rows, list) or not all(isinstance(e, dict) for e in rows):
             raise ValueError("Invalid recovery record")
         for entry in rows:

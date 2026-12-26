@@ -114,6 +114,7 @@ class Controls:
                 ("Add setting to root draft…", partial(self.add_setting, missing))
             )
         rows.append(("Other sources · edit manually", self.live_files))
+        rows.append(("Try temporarily", partial(self.execute, "try")))
         title = f"Appearance · {category.title() or 'Configured'} · schema {cfg.schema_reference}"
         if refresh:
             menu = self.stack[-1]

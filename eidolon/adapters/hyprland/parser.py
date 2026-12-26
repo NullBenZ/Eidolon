@@ -120,15 +120,15 @@ class Parser:
         }
         self.include = include
         self.submap = ""
-        self.bindings = {}
-        self.last = {}
-        self.modules = {}
+        self.bindings: dict[str, list[BindDirective]] = {}
+        self.last: dict[str, Directive] = {}
+        self.modules: dict[str, object] = {}
         self.total = 0
         self.variables = environment()
-        self.origins = {}
-        self.search = []
-        self.lua = None
-        self.span = (None, None, None)
+        self.origins: dict[str, list[str]] = {}
+        self.search: list[str] = []
+        self.lua: object | None = None
+        self.span: tuple[int | None, int | None, int | None] = (None, None, None)
 
     def add(
         self,
@@ -277,7 +277,9 @@ class Parser:
             and not lua
             or key == "monitor"
         ):
-            ident = key if key != "monitor" else "monitor." + item.name
+            ident = (
+                "monitor." + item.name if isinstance(item, MonitorDirective) else key
+            )
             if ident in self.last and not key.startswith("$"):
                 self.last[ident].overridden = True
             self.last[ident] = item
@@ -298,8 +300,9 @@ class Parser:
         offsets = [0]
         for line in content.splitlines(True):
             offsets.append(offsets[-1] + len(line.encode()))
-        conditions = []
-        stack = []
+        conditions: list[tuple[bool, int, str]] = []
+        disabled = 0
+        stack: list[tuple[str, int, str, int]] = []
         for n, raw in enumerate(lines, 1):
             if len(raw) > MAX_VALUE:
                 raise ValueError(f"Line too long at {file}:{n}")
@@ -321,11 +324,14 @@ class Parser:
                         "if " + words[2],
                         data={"active": condition},
                     )
+                    if len(conditions) >= 128:
+                        raise ValueError("Conditional depth limit")
+                    disabled += int(not condition)
                     conditions.append((condition, n, raw))
                 elif words[1:2] == ["noerror"] and len(words) <= 3:
                     self.add(file, n, raw, "pragma", " ".join(words[1:]))
                 elif words[1:] == ["endif"] and conditions:
-                    conditions.pop()
+                    disabled -= int(not conditions.pop()[0])
                 else:
                     self.add(
                         file,
@@ -337,7 +343,7 @@ class Parser:
                         reason="Unsupported Hyprlang pragma",
                     )
                 continue
-            if conditions and not all(c[0] for c in conditions):
+            if disabled:
                 self.config.inactive.append((file, n, raw))
                 continue
             for key, value, begin, end in scan(raw):

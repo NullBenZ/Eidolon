@@ -21,7 +21,7 @@ def read_config(path: Path) -> bytes:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"Expected a regular file at {path}")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
     with os.fdopen(fd, "rb") as stream:
         if not os.path.samestat(info, os.fstat(fd)):
             raise ValueError(f"Conflict opening {path}")
@@ -126,7 +126,7 @@ def _unchanged(path, info, original):
 
 def _publish(tmp, staged, data, path, info, original):
     """Use the same final conflict checks on apply, undo and recovery."""
-    if identity(tmp) != staged or read_config(tmp) != data:
+    if tmp.lstat().st_nlink != 1 or identity(tmp) != staged or read_config(tmp) != data:
         raise ValueError("Staged file changed")
     _unchanged(path, info, original)
     os.replace(tmp, path)
@@ -171,6 +171,7 @@ def _replace(
         validate()
         backup = backup_file(path, suffix, original)
         try:
+            _sync(path.parent)
             if read_config(backup) != original:
                 raise ValueError("Backup changed")
             _publish(tmp, staged, data, path, info, original)
@@ -226,6 +227,7 @@ def undo(link: Path, selected=None, reviewed=None, validate=None) -> Path:
 
     _replace(path, previous, original, verify, "pre-undo")
     latest.rename(restored)
+    _sync(path.parent)
     return latest
 
 
@@ -234,7 +236,7 @@ def identity(path):
     return [info.st_dev, info.st_ino]
 
 
-def _recover(path, entries):
+def _recover(path, entries, remove=True):
     # A crash may occur between rename and recording progress. The staged
     # inode and hash together identify our writes, including that last one.
     results = []
@@ -242,15 +244,20 @@ def _recover(path, entries):
     for row in reversed(entries):
         dest, backup = Path(row["target"]), Path(row["backup"])
         try:
+            if dest.resolve() != dest or backup.parent != dest.parent:
+                raise ValueError("Recovery path changed")
             current = read_config(dest)
             if digest(current) == row["old"]:
                 results.append(f"Original present · {dest}")
                 continue
 
             def verify(dest=dest, backup=backup, current=current, row=row):
+                info = check_writable(dest)
                 if (
                     dest.resolve() != dest
                     or identity(dest) != row["staged"]
+                    or info.st_mode != row.get("mode", info.st_mode)
+                    or info.st_gid != row.get("gid", info.st_gid)
                     or digest(current) != row["new"]
                     or backup not in backups(dest)
                     or get_file_hash(backup) != row["old"]
@@ -270,18 +277,57 @@ def _recover(path, entries):
         except (ValueError, OSError) as exc:
             unresolved = True
             results.append(f"Unresolved · {dest} · {exc}")
-    if not unresolved:
+    if not unresolved and remove:
         path.unlink()
         _sync(path.parent)
     return results
 
 
+def save_record(path, data, *, create=False):
+    encoded = json.dumps(data).encode()
+    if len(encoded) > MAX_FILE:
+        raise ValueError("Recovery record too large")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            _write(stream, encoded)
+            if create:
+                os.link(tmp, path)
+            else:
+                os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    _sync(path.parent)
+
+
 def read_journal():
     path = journal()
     info = path.lstat()
-    if info.st_uid != os.geteuid() or info.st_mode & 0o077 or path.is_symlink():
+    if (
+        info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+        or not stat.S_ISREG(info.st_mode)
+    ):
         raise PermissionError("Unsafe recovery record")
     return read_config(path)
+
+
+def validate_entries(entries):
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Invalid recovery record")
+    for row in entries:
+        if (
+            not isinstance(row, dict)
+            or not all(
+                isinstance(row.get(k), str) for k in ("target", "backup", "old", "new")
+            )
+            or not Path(row["target"]).is_absolute()
+            or not Path(row["backup"]).is_absolute()
+            or not isinstance(row.get("staged"), list)
+            or len(row["staged"]) != 2
+            or any(type(n) is not int for n in row["staged"])
+        ):
+            raise ValueError("Invalid recovery entry")
 
 
 def recover(reviewed):
@@ -289,31 +335,18 @@ def recover(reviewed):
         if read_journal() != reviewed:
             raise ValueError("Recovery record changed")
         entries = json.loads(reviewed)
-        if not isinstance(entries, list) or not entries:
-            raise ValueError("Invalid recovery record")
-        for row in entries:
-            if (
-                not isinstance(row, dict)
-                or not all(
-                    isinstance(row.get(k), str)
-                    for k in ("target", "backup", "old", "new")
-                )
-                or not Path(row["target"]).is_absolute()
-                or not Path(row["backup"]).is_absolute()
-                or not isinstance(row.get("staged"), list)
-                or len(row["staged"]) != 2
-                or any(type(n) is not int for n in row["staged"])
-            ):
-                raise ValueError("Invalid recovery entry")
+        validate_entries(entries)
         return _recover(path, entries)
 
 
-def replace_many(writes, validate):
+def replace_many(writes, validate, trial=None):
     """Stage all files before the first rename. Roll back only known writes."""
     from contextlib import ExitStack
 
     with _transaction() as record, ExitStack() as stack:
         writes = dict(writes)
+        if not writes:
+            return []
         validate()
         stages = {}
         for dest, (old, new) in writes.items():
@@ -327,6 +360,8 @@ def replace_many(writes, validate):
             rows.append(
                 {
                     "target": str(dest),
+                    "mode": stages[dest][0].st_mode,
+                    "gid": stages[dest][0].st_gid,
                     "backup": str(backup),
                     "old": digest(old),
                     "new": digest(new),
@@ -334,15 +369,22 @@ def replace_many(writes, validate):
                 }
             )
         validate()
-        encoded = json.dumps(rows).encode()
-        with tempfile.NamedTemporaryFile(dir=record.parent) as stream:
-            _write(stream, encoded)
-            os.link(stream.name, record)
-        _sync(record.parent)
+        for row in rows:
+            backup = Path(row["backup"])
+            if backup.is_symlink() or get_file_hash(backup) != row["old"]:
+                raise ValueError("Backup changed")
         applied = []
+        if trial is None:
+            save_record(record, rows, create=True)
+        else:
+            trial.prepare(record, rows)
         try:
+            if trial is not None:
+                trial.arm(record)
             for row in rows:
                 dest = Path(row["target"])
+                if dest.resolve() != dest:
+                    raise ValueError("Target path changed")
                 info, tmp = stages[dest]
                 if get_file_hash(Path(row["backup"])) != row["old"]:
                     raise ValueError("Backup changed")
@@ -350,8 +392,12 @@ def replace_many(writes, validate):
                 _publish(tmp, row["staged"], new, dest, info, old)
                 applied.append(str(dest))
                 _sync(dest.parent)
+            if trial is not None:
+                return trial.pending(record)
         except Exception as exc:
             results = _recover(record, rows)
+            if trial is not None and applied and not record.exists():
+                results.append(trial.restored())
             raise RuntimeError(
                 "\n".join([f"{exc} · applied {applied}", *results])
             ) from exc

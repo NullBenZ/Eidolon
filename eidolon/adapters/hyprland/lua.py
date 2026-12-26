@@ -1,5 +1,6 @@
 """Tree-sitter frontend. Interpret only literal data, never run a Lua VM."""
 
+import re
 from collections import ChainMap
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from .lua_values import (
     string,
     truth,
 )
-from .parser import Parser
+from .parser import MAX_VALUE, Parser
 
 LANGUAGE = Language(tree_sitter_lua.language())
 
@@ -301,8 +302,47 @@ class Evaluator:
             and args[0].isascii()
         ):
             return args[0].upper() if name.endswith("upper") else args[0].lower()
+        if (
+            name == "table.concat"
+            and len(args) in (1, 2)
+            and isinstance(args[0], Table)
+        ):
+            sep = args[1] if len(args) > 1 else ""
+            values = args[0].array()
+            if not isinstance(sep, str) or any(
+                type(v) not in (str, int) for v in values
+            ):
+                raise Dynamic("Expected a string or integer array")
+            if (
+                len(sep) * max(0, len(values) - 1) + sum(len(scalar(v)) for v in values)
+                > MAX_VALUE
+            ):
+                raise Limit("Lua concatenation limit")
+            return sep.join(map(scalar, values))
+        if name == "string.format" and args and isinstance(args[0], str):
+            # Reject all width/precision fields before allocating format output.
+            fmt, *values = args
+            formats = re.findall(r"%(.)", fmt, re.DOTALL)
+            if (len(fmt) - len(fmt.rstrip("%"))) % 2:
+                raise Dynamic("Incomplete format string")
+            types = [c for c in formats if c != "%"]
+            if len(types) != len(values) or any(
+                not (
+                    kind == "s"
+                    and type(value) is str
+                    or kind == "d"
+                    and type(value) is int
+                )
+                for kind, value in zip(types, values)
+            ):
+                raise Dynamic("Only literal %s and %d formatting supported")
+            if len(fmt) + sum(len(scalar(v)) for v in values) > MAX_VALUE:
+                raise Limit("Lua format limit")
+            return fmt % tuple(values)
         if name == "table.insert" and len(args) == 2 and isinstance(args[0], Table):
             target = args[0]
+            if len(target) >= 4096:
+                raise Limit("Lua table growth limit")
             index = len(target) + 1
             target[index] = args[1]
             target.fields[index] = (node, self.file, list(self.deps))
@@ -331,6 +371,8 @@ class Evaluator:
             raise Dynamic("Dynamic table update")
         if obj is self.engine.globals["package"] and key == "path":
             self.p.search = scalar(value).split(";")[:32]
+        if len(obj) >= 4096 and key not in obj:
+            raise Limit("Lua table growth limit")
         obj[key] = value
         obj.fields[key] = (target, self.file, list(self.deps))
 

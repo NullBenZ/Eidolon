@@ -41,6 +41,8 @@ ALIASES = {
 }
 
 
+console: Console
+
 def configure(theme="tokyo-night", no_color=False):
     global console, colors
     colors = dict(zip(ROLES, PALETTES[theme].split()))

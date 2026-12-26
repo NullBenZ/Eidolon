@@ -7,6 +7,141 @@ from .schema import bundled, dispatchers
 from .values import BOOL, number, validate
 
 DISPATCHERS = dispatchers()
+# KeybindManager.cpp at v0.54.0. Plugins may register additional names.
+LEGACY = frozenset(
+    [
+        "exec",
+        "execr",
+        "killactive",
+        "forcekillactive",
+        "closewindow",
+        "killwindow",
+        "signal",
+        "signalwindow",
+        "togglefloating",
+        "setfloating",
+        "settiled",
+        "workspace",
+        "renameworkspace",
+        "fullscreen",
+        "fullscreenstate",
+        "movetoworkspace",
+        "movetoworkspacesilent",
+        "pseudo",
+        "movefocus",
+        "movewindow",
+        "swapwindow",
+        "centerwindow",
+        "togglegroup",
+        "changegroupactive",
+        "movegroupwindow",
+        "togglesplit",
+        "swapsplit",
+        "splitratio",
+        "focusmonitor",
+        "movecursortocorner",
+        "movecursor",
+        "workspaceopt",
+        "exit",
+        "movecurrentworkspacetomonitor",
+        "focusworkspaceoncurrentmonitor",
+        "moveworkspacetomonitor",
+        "togglespecialworkspace",
+        "forcerendererreload",
+        "resizeactive",
+        "moveactive",
+        "cyclenext",
+        "focuswindowbyclass",
+        "focuswindow",
+        "tagwindow",
+        "toggleswallow",
+        "submap",
+        "pass",
+        "sendshortcut",
+        "sendkeystate",
+        "layoutmsg",
+        "dpms",
+        "movewindowpixel",
+        "resizewindowpixel",
+        "swapnext",
+        "swapactiveworkspaces",
+        "pin",
+        "mouse",
+        "bringactivetotop",
+        "alterzorder",
+        "focusurgentorlast",
+        "focuscurrentorlast",
+        "lockgroups",
+        "lockactivegroup",
+        "moveintogroup",
+        "moveoutofgroup",
+        "movewindoworgroup",
+        "setignoregrouplock",
+        "denywindowfromgroup",
+        "event",
+        "global",
+        "setprop",
+        "forceidle",
+    ]
+)
+REQUIRED = frozenset(
+    [
+        "closewindow",
+        "killwindow",
+        "signal",
+        "signalwindow",
+        "workspace",
+        "renameworkspace",
+        "movetoworkspace",
+        "movetoworkspacesilent",
+        "movefocus",
+        "movewindow",
+        "swapwindow",
+        "movegroupwindow",
+        "splitratio",
+        "focusmonitor",
+        "movecursortocorner",
+        "movecursor",
+        "movecurrentworkspacetomonitor",
+        "focusworkspaceoncurrentmonitor",
+        "moveworkspacetomonitor",
+        "resizeactive",
+        "moveactive",
+        "focuswindowbyclass",
+        "focuswindow",
+        "tagwindow",
+        "submap",
+        "pass",
+        "sendshortcut",
+        "sendkeystate",
+        "layoutmsg",
+        "dpms",
+        "movewindowpixel",
+        "resizewindowpixel",
+        "swapactiveworkspaces",
+        "alterzorder",
+        "moveintogroup",
+        "movewindoworgroup",
+        "global",
+        "setprop",
+    ]
+)
+MODIFIERS = {
+    "super",
+    "shift",
+    "alt",
+    "ctrl",
+    "mod2",
+    "mod3",
+    "mod5",
+    "caps",
+    "meta",
+    "hyper",
+    "mod4",
+    "mod1",
+    "control",
+    "win",
+}
 BOOL_ACTIONS = {
     "float",
     "center",
@@ -103,6 +238,17 @@ def binding(s):
         r"(?:code|mouse):[0-9]{1,5}", s.key
     ):
         return "Invalid numeric key or mouse code"
+    if (
+        s.mods
+        and s.mods.isalpha()
+        and s.mods.lower() not in MODIFIERS
+        and not any(token in s.mods.lower() for token in MODIFIERS)
+    ):
+        return None
+    if "c" in flags and "g" in flags:
+        return "Click and drag flags cannot be combined"
+    if "e" in flags and "o" in flags:
+        return "Repeat and long press flags cannot be combined"
     if s.dispatcher in ("exec", "execr"):
         return ""
     if "flags" in s.data:
@@ -110,44 +256,52 @@ def binding(s):
             return None
         if s.dispatcher in ("global", "submap", "pass") and s.arg in ("[]", "", '[""]'):
             return "Missing dispatcher argument"
-    elif s.dispatcher == "global" and not s.arg:
-        return "Missing global shortcut identifier"
-    if s.dispatcher in {
+        return ""
+    name, arg = s.dispatcher, s.arg.strip()
+    if "m" in flags and name in {"movewindow", "resizewindow"}:
+        return ""
+    if name not in LEGACY:
+        return None
+    if name in REQUIRED and not arg:
+        return "Missing dispatcher argument for " + name
+    if name == "movefocus" and arg not in {
+        "l",
+        "r",
+        "u",
+        "d",
+        "left",
+        "right",
+        "up",
+        "down",
+    }:
+        return "Invalid focus direction"
+    if name in {
         "workspace",
         "movetoworkspace",
         "movetoworkspacesilent",
         "focusworkspaceoncurrentmonitor",
     }:
-        arg = s.arg.split(",")[0].strip()
-        if (
-            not arg
-            or arg == "0"
-            or arg in {"name:", "special:"}
-            or (
-                arg.isalpha()
-                and arg
-                not in {"previous", "previous_per_monitor", "empty", "special"}
-            )
+        target = arg.partition(",")[0].strip()
+        if target in {"", "0", "name:", "special:"} or (
+            target.isalpha()
+            and target not in {"previous", "previous_per_monitor", "empty", "special"}
         ):
             return "Invalid workspace reference"
-    elif s.dispatcher in {
-        "movefocus",
-        "movewindow",
-        "resizeactive",
-        "submap",
-        "sendshortcut",
-        "focuswindow",
+    if name == "movecursortocorner" and arg not in {"0", "1", "2", "3"}:
+        return "Expected corner 0–3"
+    if name == "movecursor" and not re.fullmatch(r"-?[0-9]+\s+-?[0-9]+", arg):
+        return "Expected two integer coordinates"
+    if name == "dpms" and arg.partition(" ")[0] not in {"on", "off", "toggle"}:
+        return "Expected on, off or toggle"
+    if name == "sendshortcut" and ("," not in arg or not arg.split(",")[1].strip()):
+        return "Expected modifiers, key and optional window selector"
+    if name in {"focuswindow", "closewindow", "killwindow", "pass"} and arg in {
+        "class:",
+        "title:",
+        "address:",
+        "pid:",
     }:
-        if not s.arg:
-            return "Missing dispatcher argument"
-        if s.dispatcher == "movefocus" and s.arg not in {
-            "l", "r", "u", "d", "left", "right", "up", "down"
-        }:
-            return "Invalid focus direction"
-    elif "flags" not in s.data and s.dispatcher not in {
-        "killactive", "fullscreen", "exit", "togglefloating", "global"
-    }:
-        return None
+        return "Empty window selector"
     return ""
 
 

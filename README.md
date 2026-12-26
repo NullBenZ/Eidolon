@@ -4,7 +4,7 @@
 
 Eidolon is an offline-first Linux configuration analyzer. Its Hyprland adapter traces sourced files, parses legacy Hyprlang and Lua configuration without running it, compares temporary drafts with the current configuration, and checks changes against local rules and read-only Hyprland data. Applying changes requires an explicit prompt. AI explanations are optional and never determine validation results.
 
-For a first read, follow [one command through the code](ARCHITECTURE.md), then use the [module map](LEARNING_MAP.md). The [Phase 8.5 report](IMPLEMENTATION_STATUS.md) covers performance, real desktop tests and limits. This checkout has backup undo and interrupted-write recovery. It has no timed trial, rollback command or LSP server.
+[Architecture](ARCHITECTURE.md) · [Learning map](LEARNING_MAP.md) · [Verification notes](IMPLEMENTATION_STATUS.md)
 
 ## Install
 
@@ -28,7 +28,8 @@ The export affects the current shell only. Skip it when the directory is already
 | `./install.sh standard` | Default mode. Adds the terminal UI and HTTP client for optional AI |
 | `./install.sh full` | Standard plus a system-linked native host build and real capture probe |
 | `./install.sh full --arch-bundle` | Full with a signed private wlroots and libliftoff build on Arch x86_64 |
-| `./install.sh dev` | Editable package, terminal UI, AI client, tests, Ruff and build tools |
+| `./install.sh lsp` | Core and pygls without Textual or HTTP providers |
+| `./install.sh dev` | Editable package, terminal UI, AI client, pygls, tests, Ruff, mypy, coverage and build tools |
 
 Use `--dry-run` to check the target without writing or `--non-interactive` for automation. Set `PYTHON` to choose the interpreter. Repeating the installer reuses the managed environment and skips unchanged installations. Installing minimal over standard leaves previously installed optional packages in place. For an independent minimal installation, `pipx install .` is another option. Run `eidolon setup --check` for the dependency inventory. Analysis works without a Hyprland session.
 
@@ -74,6 +75,7 @@ Select **Check configuration**. Open an error, expand a group and inspect the ac
 | Analyze and inspect | `/check`, `/analyze [PATH]`, `/errors`, `/warnings`, `/unknown`, `/acknowledged`, `/explain [SETTING]`, `/coverage` |
 | Prepare changes | `/edit [PATH]`, `/fix`, `/suggest [REQUEST]`, `/preview [PATH]` |
 | Review a pending draft | `/review`, `/diff`, `/apply`, `/discard` |
+| Temporary settings | `/try [PATH]`, `/confirm`, `/rollback`, `/recover` |
 | Browse and recover | `/history`, `/undo` |
 | Configure or troubleshoot | `/settings`, `/theme`, `/model`, `/doctor` |
 | Navigate | `/home`, `/help`, `/clear`, `/exit` |
@@ -138,9 +140,9 @@ External editing respects `--editor`, Eidolon settings, `VISUAL`, `EDITOR`, then
 
 [Six-second sequence of actual captured frames](docs/live-drafts.mp4) · synthetic content, played at two frames per second. The player shows saved states, with no recording of the active desktop.
 
-The private compositor stays alive across supported edits. Changing output geometry can require a new scene. **Nested** requires one virtual output and verified child sockets. **Simulated** uses Pillow. **Auto** can fall back to simulation. Choose Draft, Original, Compare or Fit in the viewer. Close the window independently and reopen it with `/preview`. Invalid visual values or syntax keep the last good image with a stale status. A missing program can still show up as an error while valid visuals update. Comments, keybindings and unchanged effective visuals skip capture.
+The private compositor stays alive across supported edits. Changing output geometry can require a new scene. **Nested** requests one to three virtual outputs and requires verified child sockets. **Simulated** uses Pillow. **Auto** can fall back to simulation. Choose Draft, Original, Compare or Fit in the viewer. Close the window independently and reopen it with `/preview`. Invalid visual values or syntax keep the last good image with a stale status. A missing program can still show up as an error while valid visuals update. Comments, keybindings and unchanged effective visuals skip capture.
 
-On the Phase 8.5 Arch desktop, the installed legacy host produced a first 1280×800 frame in a median 2.11 s. Twenty warm saves in one private compositor reached PNG publication in a median 284 ms including debounce. See the [measurements and native build limits](IMPLEMENTATION_STATUS.md#integration-evidence-and-limits).
+The [integration report](IMPLEMENTATION_STATUS.md) compares startup and analysis against Phase 8.5 and records private GPU tests on Arch. Rebuild the native host after upgrading from a single-output version. Run `eidolon doctor --gpu` to see the selected build and verified render nodes.
 
 If the viewer does not open, check the graphical session and system Python GTK bindings. `/preview` shows the private frame directory. `/refresh` retries after a failure. Check `eidolon doctor --preview` for native prerequisites. A separate `--backend simulated` session remains available. Preview settings are read when the workspace opens.
 
@@ -151,6 +153,30 @@ Drafts cover the loaded include graph. Multiple paths to one canonical target sh
 Review the changed files and diagnostics. Application starts on **Cancel** and requires typing `APPLY`. Eidolon rechecks original identities, content, graph and reviewed revision, stages every replacement and creates adjacent backups. Each rename is atomic individually. The set can be interrupted. A private journal in `$XDG_STATE_HOME/eidolon/transaction.json` (default `~/.local/state/eidolon`) identifies the exact staged writes and their backups. After an interrupted save, use `/recover`, inspect the paths and type `RESTORE`. Recovery skips unrelated changes and reports unresolved files. Preserve the journal and backups until they are reconciled.
 
 Draft history is session-local. Normal shutdown removes the draft and frame directories. A hard kill can leave files under `$XDG_RUNTIME_DIR/eidolon/sessions` or the system temporary directory. Inspect and remove only abandoned session directories after checking no editor still needs them. Eidolon never auto-applies recovered data.
+
+## Temporary appearance trial
+
+Use `eidolon try PATH --root ROOT --timeout 30` for a file included by another root. Timeout is 5–120 seconds, default 15. Edit the temporary copy. Check the diff, type `TRY` and press Enter. At the countdown use `K` then Enter to keep or `R` then Enter to restore. Enter alone never confirms. An empty line waits for the deadline. End of input requests restoration. In the TUI choose **Try temporarily** from review or appearance, or use `/try` on a draft. `/try PATH` starts editing when there is no draft. Confirm with `/confirm` in that session or restore with `/rollback`.
+
+```bash
+lab=$(mktemp -d)
+printf 'general:gaps_in=4\n' > "$lab/hyprland.conf"
+env -u HYPRLAND_INSTANCE_SIGNATURE XDG_STATE_HOME="$lab/state" eidolon try "$lab/hyprland.conf" --editor 'sed -i s/=4/=8/'
+XDG_STATE_HOME="$lab/state" eidolon history
+```
+
+The **entire** old and proposed graphs must contain only supported literal visual settings and simple unchanged .conf sources. Lua trials accept only canonical single-file `hl.config` lines generated by Eidolon. Commands, plugins, variables, conditional branches, monitors and arbitrary Lua are excluded. Use isolated preview for mixed graphs. A session signature requires a verifiable watched root. Reload checks the original PID, socket and peer. Without a signature the trial replaces files only. An external watcher can still react to disk changes.
+
+From a second terminal with the same XDG state directory use `eidolon status`, `eidolon rollback`, `eidolon recover` for interrupted transactions and `eidolon history` for recent trial results. Draft undo affects private files. `eidolon undo PATH` restores a backup. A detached writer enforces the trial deadline after the controller exits. A conflicting file stays untouched and blocks further saves until resolved. Trial history keeps the latest 30 outcomes. Ordinary interrupted saves need explicit recovery. If it dies too, a subsequent ordinary invocation attempts matching trial recovery. Keep the journal and adjacent backups if a conflict is reported. Verify the session before manual reload. Lost storage and external side effects can prevent full recovery.
+
+## Language server and local editors
+
+Use `./install.sh lsp` for the editor-only variant, or `python -m pip install '.[tui,lsp]'` in a dedicated venv for both interfaces. Other clients can launch `eidolon lsp --stdio` in a Hyprland configuration folder. The server reads confined sources, combines unsaved buffers, debounces diagnostics and proposes versioned edits. Changes never trigger compositor startup, trial or application. Set `eidolon.severity` to `error`, `warning` (default) or `info` and `eidolon.disabledCategories` to a list such as `["Keybind"]`.
+
+- **Neovim 0.11+**. With the executable on PATH, run `:luafile /path/to/Eidolon/editors/eidolon.lua` before opening a configuration. Check `:checkhealth vim.lsp`, then try `K`, `:EidolonPreview`, `:EidolonCompare` or `:EidolonCoverage`. The example reports the temporary PNG URI.
+- **VS Code and Code-OSS**. From the checkout run `npm ci --ignore-scripts --prefix editors/vscode`. Start `code --user-data-dir "$(mktemp -d)" --extensions-dir "$(mktemp -d)" --extensionDevelopmentPath="$PWD/editors/vscode" "$lab"` or substitute `code-oss`. Open a trusted folder containing hyprland.conf or hyprland.lua. Set `eidolon.executable` in the test profile if needed and reload. Test completion and hover, then search the command palette for Eidolon. The interactive workspace opens the on-disk file. Editor preview uses unsaved text. No publishing or personal editor installation is necessary.
+
+Clients target .conf and .lua files under a discovered Hyprland root. Prefer opening just that folder. Definitions and references use the static graph. Rename requires one resolved Hyprlang variable declaration and all affected buffers open. The server returns local PNG URIs for `eidolon.preview` and `eidolon.compare`, retaining up to six render directories for the server lifetime. `eidolon.coverage` returns record counts. Each command takes the open file URI as its sole argument.
 
 ## Traditional CLI
 
@@ -192,7 +218,7 @@ eidolon analyze PATH --root ROOT --json
 
 When PATH is omitted, analysis, check, preview, coverage and edit search the XDG Hyprland directory. If both default roots exist, a unique Linux inotify watch on a candidate by the active instance can disambiguate them. Without that evidence specify PATH or `--root FILE`. For custom paths and symlinked layouts, specify the root explicitly if automatic discovery cannot reach the file.
 
-Coverage counts records encountered in source order. This includes variables, repeated inclusions, expanded registrations and unsupported statements. Generated monitor summaries and inactive Hyprlang branches are excluded. A module table used as data contributes its uses, without counting every exported scalar as a separate option. Parsed means structurally recognized. Static means resolved within the supported model. Checked counts concrete tests, including rejected values. Partial includes command lookup, monitor, shortcut and rule checks that cover only part of a declaration. Unknown means no applicable validation was established. Individual unknown findings can differ from the unknown record count. A skipped loop or function can produce an unknowable number of additional declarations. Runtime evaluation is disabled.
+Coverage counts records encountered in source order. This includes variables, repeated inclusions, expanded registrations and unsupported statements. Generated monitor summaries and inactive Hyprlang branches are excluded. A module table used as data contributes its uses, without counting every exported scalar as a separate option. Parsed counts records without reported syntax failures, with source resolution separate. Recognized counts known declaration shapes. Editable counts direct visual literals accepted by the edit guard. Visual and runtime candidates describe potential support, while --live reports actual comparable values. Registrations can have unknown callback effects. Static means resolved within the supported model. Checked counts concrete tests, including rejected values. Partial includes command lookup, monitor, shortcut and rule checks that cover only part of a declaration. Unknown means no applicable validation was established. Individual unknown findings can differ from the unknown record count. A skipped loop or function can produce an unknowable number of additional declarations. Runtime evaluation is disabled.
 
 `--live` uses read-only IPC to compare effective shortcut multisets by submap, modifier mask, key and release flag. It also compares compatible scalar options. Actions, other flags, defaults, plugin effects and runtime edits can differ. Use `analyze --json` for effective locations, byte spans, dependencies, schema provenance, graph and findings. Its output may contain private configuration values.
 
@@ -299,14 +325,20 @@ The sandbox needs system Hyprland, hyprctl, grim, bubblewrap, GLES2 and DMA-BUF 
 
 `doctor --gpu` tests up to eight render nodes. Selection uses verified DRM character-device identity, sysfs, access, active compositor file descriptors and boot GPU information. Every genuine capture verifies real rendering. A comparison reuses the same selected node after rechecking access. For a specific node use `eidolon preview PATH --gpu /dev/dri/renderD129 --backend nested` or set `preview.gpu` to an available canonical node. This example is illustrative. The host never uses a primary card for display control. Devices are selected by capability, without vendor-specific guarantees. The current native backend has no verified software-only path.
 
-Each one-shot state runs in a fresh bubblewrap mount, PID and network namespace. A small Wayland host supplies one surface and DMA-BUF feedback. Hyprland connects only to that host. Eidolon exposes the GPU render node, system libraries, fonts and read-only device metadata. It supplies private home, temporary and runtime directories. No host Wayland socket, D-Bus session, input devices, DRM card nodes, user profiles or startup scripts are mounted. The supervisor verifies socket peer credentials, checks the virtual output and configuration, waits for three mapped windows with stable placement and focus, and runs grim against the child display. Timeouts terminate the dedicated process group. The PID namespace contains descendants. A render node still shares GPU resources and drivers with the system.
+Each one-shot state runs in a fresh bubblewrap mount, PID and network namespace. A small Wayland host supplies up to three surfaces and DMA-BUF feedback. Hyprland connects only to that host. Eidolon exposes the GPU render node, system libraries, fonts and read-only device metadata. It supplies private home, temporary and runtime directories. No host Wayland socket, D-Bus session, input devices, DRM card nodes, user profiles or startup scripts are mounted. The supervisor verifies socket peer credentials, checks the virtual output and configuration, waits for three mapped windows and runs grim against the child display. Static captures also wait for stable placement and focus. Animation capture starts as soon as the windows map. Timeouts terminate the dedicated process group. The PID namespace contains descendants. A render node still shares GPU resources and drivers with the system.
 
 Only bounded visual literals from an explicit registry are serialized into new Lua. The sample clients receive synthetic data and an optional decoded local wallpaper. No source configuration, user Lua, executable directives, plugins or real application sessions are loaded. Choose a PNG, JPEG or WebP wallpaper up to 16 megapixels.
+
+### Virtual displays and frame sequences
+
+`eidolon preview PATH --monitor DP-1 --output selected.png` crops a combined layout to an enabled output. Omit the selector for the entire arrangement. Add `--before OLD` for comparison. The private host maps enabled outputs in source order to WAYLAND-1 through WAYLAND-3. Host connector names never enter generated Lua. Use `--backend nested` to require a real capture. Auto mode labels its fallback.
+
+`eidolon preview PATH --frames NEW_DIRECTORY --before OLD` requests eight half-resolution PNG samples of the Files window opening for each version. Filenames include elapsed capture time. One private output up to 3 MP is required. Supported opening, fade, border and movement leaves can use simple bezier curves and selected styles. There is no continuous encoder, simulated recording or host-desktop fallback. Use a fresh directory without `--output` or `--monitor`. The Arch test used three virtual displays and a separate single-output animation capture.
 
 ### Coverage and limits
 
 - The scene supports inner and outer gaps, border width and colors including gradients, rounding and rounding power, opacity, shadows, blur, inactive dimming and selected dwindle and master options. A fullscreen opacity change uses the Files window fullscreen. The terminal has a translucent background so blur is visible. The supported Hyprlang rule subset accepts exact titles, for example `windowrule = match:title Files, rounding 24`. Targets are Workspace, Terminal and Files. Effects are rounding or border_size.
-- Nested rendering uses **one** virtual output. Resolution, scale and a single `transform` option are supported. Use simulation for multi-output arrangements. Automatic modes use the active size if known or 1600×900, and automatic scale uses 1. Preview limits are 3840 per side, 5.2 million physical pixels, 8.5 million logical pixels and scales from 0.5 to 4. Nested windows need at least 640×360 logical pixels. A compositor may negotiate a different mode, in which case capture is rejected.
+- Nested rendering requests up to three virtual Wayland outputs. Mixed modes, scale and rotation must negotiate exactly. Multi-output capture uses a logical-pixel layout, up to 10 MP total physical, 12 MP logical and 7.5 MP including empty space. Nonintegral logical dimensions or failed placement require simulation. Mirroring is not implemented. Automatic modes use the active size if known or 1600×900, and automatic scale uses 1. Preview limits are 3840 per side, 5.2 million physical pixels, 8.5 million logical pixels and scales from 0.5 to 4. Nested windows need at least 640×360 logical pixels. A compositor may negotiate a different mode, in which case capture is rejected.
 - A rendered mode says nothing about physical support. Check the independently reported monitor modes. A static screenshot cannot show refresh rate, timing, animations, input behavior or startup effects. Disabled effects, inactive layouts, unsupported rules and dynamic expressions can limit a comparison. A preview demonstrates the selected sample scene, not an exact replica of a shell, panel or personal workspace.
 
 ### Viewer and terminal
@@ -391,9 +423,14 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
 python -m pytest -q
-ruff check
+ruff check .
+mypy eidolon
+python -m coverage run --branch --source=eidolon -m pytest -q
+python -m coverage report
 python -m build
 python tools/verify-install.py
+python tools/benchmark.py
+python tools/measure.py
 # Optional real GPU tests on a prepared Arch x86_64 machine
 python tools/verify-install.py --arch-bundle
 python tools/verify-previews.py
@@ -404,7 +441,7 @@ The optional Textual session lives in `eidolon/tui`. Install just the UI with `p
 
 ## Privacy and limits
 
-Normal use works offline without an API key. Desktop queries use read-only JSON commands. Reload is restricted to the verified private child socket. Configuration contents are never executed. AI calls require explicit enablement. Live desktop screenshots require the explicit screenshot command. Eidolon reduces risk and reports uncertainty. Review proposed settings before applying them.
+Normal use works offline without an API key. Desktop queries use read-only JSON commands. Preview reloads target only the verified private child socket. An explicitly armed trial can also reload its verified original compositor during application and recovery. The static analyzer does not execute configuration code. AI calls require explicit enablement. Live desktop screenshots require the explicit screenshot command. Eidolon reduces risk and reports uncertainty. Review proposed settings before applying them.
 
 ## License
 

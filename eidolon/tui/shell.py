@@ -522,6 +522,10 @@ class Shell(App):
         self.menu.display = bool(info)
         self.menu.update(info)
         prefix = "DRAFT  " if self.draft else ""
+        if getattr(self, "trial_tx", None):
+            from ..trial import remaining
+
+            prefix = f"Temporary {remaining(self.trial_tx)}s · /confirm or /rollback  "
         self.state.update(
             self.styled(
                 prefix

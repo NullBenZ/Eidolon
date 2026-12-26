@@ -1,8 +1,10 @@
+import sys
+
 from .paths import settings_path
 
-try:
+if sys.version_info >= (3, 11):
     import tomllib
-except ImportError:
+else:
     import tomli as tomllib
 from typing import Literal
 

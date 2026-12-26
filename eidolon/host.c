@@ -1,4 +1,4 @@
-// Private single-surface Wayland host. Only Hyprland connects here.
+// Private bounded Wayland host. Only Hyprland connects here.
 // Aquamarine needs linux-dmabuf feedback, frame callbacks and xdg-shell v6.
 #define WLR_USE_UNSTABLE
 #include <fcntl.h>
@@ -19,16 +19,19 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_xdg_shell.h>
-static struct wlr_xdg_toplevel *top;
-static struct wl_event_source *timer;
+struct output {
+  struct wlr_xdg_toplevel *top;
+  struct wl_listener commit, destroy;
+  int width, height;
+};
+static struct output outputs[3];
+static int count, capacity, result = 1;
 static struct wl_display *display;
-static struct wl_listener on_commit, on_destroy;
-static int width, height, status;
-
+static struct wl_event_source *timer;
 static int dimension(const char *arg, int minimum) {
   char *end;
   long value = strtol(arg, &end, 10);
-  return *end || value < minimum || value > 4096 ? 0 : (int)value;
+  return *end || value < minimum || value > 3840 ? 0 : (int)value;
 }
 
 static int stop(int sig, void *data) {
@@ -43,40 +46,43 @@ static int tick(void *data) {
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0 ||
       wl_event_source_timer_update(timer, 16) < 0) {
-    status = 1;
+    result = 1;
     wl_display_terminate(display);
     return -1;
   }
-  if (top)
-    wlr_surface_send_frame_done(top->base->surface, &ts);
+  for (int i = 0; i < count; i++)
+    if (outputs[i].top)
+      wlr_surface_send_frame_done(outputs[i].top->base->surface, &ts);
   return 0;
 }
 static void commit(struct wl_listener *listener, void *data) {
-  (void)listener;
   (void)data;
-  if (top->base->initial_commit)
-    wlr_xdg_toplevel_set_size(top, width, height);
+  struct output *out = wl_container_of(listener, out, commit);
+  if (out->top->base->initial_commit)
+    wlr_xdg_toplevel_set_size(out->top, out->width, out->height);
 }
+// Loss of any private surface invalidates the entire capture.
 static void destroy(struct wl_listener *listener, void *data) {
-  (void)listener;
   (void)data;
-  wl_list_remove(&on_commit.link);
-  wl_list_remove(&on_destroy.link);
-  top = NULL;
+  struct output *out = wl_container_of(listener, out, destroy);
+  wl_list_remove(&out->commit.link);
+  wl_list_remove(&out->destroy.link);
+  out->top = NULL;
   wl_display_terminate(display);
 }
 static void created(struct wl_listener *listener, void *data) {
   (void)listener;
-  if (top) {
-    status = 2;
+  if (count >= capacity) {
+    result = 2;
     wl_display_terminate(display);
     return;
   }
-  top = data;
-  on_commit.notify = commit;
-  on_destroy.notify = destroy;
-  wl_signal_add(&top->base->surface->events.commit, &on_commit);
-  wl_signal_add(&top->events.destroy, &on_destroy);
+  struct output *out = &outputs[count++];
+  out->top = data;
+  out->commit.notify = commit;
+  out->destroy.notify = destroy;
+  wl_signal_add(&out->top->base->surface->events.commit, &out->commit);
+  wl_signal_add(&out->top->events.destroy, &out->destroy);
 }
 int main(int argc, char **argv) {
   if (wlr_version_get_major() != 0 || wlr_version_get_minor() != 20) {
@@ -87,20 +93,26 @@ int main(int argc, char **argv) {
     printf("wlroots 0.20.%d\n", wlr_version_get_micro());
     return 0;
   }
-  if (argc != 4)
+  if (argc < 4 || argc > 8 || argc % 2)
     return 1;
-  width = dimension(argv[1], 320);
-  height = dimension(argv[2], 240);
-  if (!width || !height)
-    return 1;
-
-  int fd = open(argv[3], O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+  capacity = (argc - 2) / 2;
+  int pixels = 0;
+  for (int i = 0; i < capacity; ++i) {
+    struct output *out = &outputs[i];
+    out->width = dimension(argv[1 + 2 * i], 320);
+    out->height = dimension(argv[2 + 2 * i], 240);
+    int area = out->width * out->height;
+    pixels += area;
+    if (!out->width || !out->height || area > 5200000 || pixels > 10000000)
+      return 1;
+  }
+  int fd = open(argv[argc - 1], O_RDWR | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0)
     return 1;
   struct stat st;
   struct wlr_renderer *renderer = NULL;
   struct wl_event_source *terminate = NULL;
-  status = 1;
+  result = 1;
   if (fstat(fd, &st) || !S_ISCHR(st.st_mode) ||
       major(st.st_rdev) != 226 || minor(st.st_rdev) < 128 ||
       minor(st.st_rdev) >= 192)
@@ -123,7 +135,7 @@ int main(int argc, char **argv) {
   timer = wl_event_loop_add_timer(loop, tick, NULL);
   terminate = wl_event_loop_add_signal(loop, SIGTERM, stop, NULL);
   if (timer && terminate && !tick(NULL) && !wl_display_add_socket(display, "parent")) {
-    status = 0;
+    result = 0;
     wl_display_run(display);
   }
   wl_list_remove(&listener.link);
@@ -140,5 +152,5 @@ cleanup:
   if (renderer)
     wlr_renderer_destroy(renderer);
   close(fd);
-  return status;
+  return result;
 }
