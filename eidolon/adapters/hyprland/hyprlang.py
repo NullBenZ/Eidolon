@@ -27,6 +27,13 @@ def environment():
 
 def scan(raw):
     """Yield key, value, character offsets. Only inline blocks consume trailing braces."""
+    # Ordinary assignments need no quote or brace tracking. Keep character
+    # positions in the original line for byte-accurate diagnostics and edits.
+    if "#" not in raw and "{" not in raw and "}" not in raw:
+        left, equals, right = raw.partition("=")
+        if equals:
+            yield left.strip(), right.strip(), len(left) - len(left.lstrip()), len(raw)
+            return
     start = 0
     depth = 0
     n = len(raw)

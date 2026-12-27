@@ -99,7 +99,7 @@ def paint_border(size, value, default):
 
 def app(size, kind, unit):
     w, h = size
-    im = Image.new("RGBA", size, ("#171b27", "#111722", "#202532")[kind])
+    im = Image.new("RGB", size, ("#171b27", "#111722", "#202532")[kind])
     d = ImageDraw.Draw(im)
     fs = max(7, round(15 * unit))
     f = font(fs)
@@ -303,7 +303,7 @@ def desktop(size, unit, settings, background):
             )
             window.paste(fill, (0, 0), fill)
         inner = (width - 2 * border, height - 2 * border)
-        content = app(inner, kind, unit).convert("RGB")
+        content = app(inner, kind, unit)
         if alpha < 1:
             backdrop = backdrop_image.crop(
                 (a + border, b + border, c - border, d - border)

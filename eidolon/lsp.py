@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -16,7 +17,7 @@ from lsprotocol import types as t
 from pygls.lsp.server import LanguageServer
 from pygls.workspace import TextDocument
 
-from . import fixes, language, preview
+from . import fixes, language
 from .adapters.hyprland import machine, schema
 from .adapters.hyprland.parser import VARIABLE
 from .settings import Preview
@@ -77,7 +78,7 @@ def serve():
     cache = {}
     jobs = {}
     settings = {}
-    hardware = []
+    hardware = None if os.getenv("HYPRLAND_INSTANCE_SIGNATURE") else ("", None, None)
     workers = ThreadPoolExecutor(max_workers=2)
     capture = ThreadPoolExecutor(max_workers=1)
     previews = tempfile.TemporaryDirectory(prefix="eidolon-lsp-")
@@ -144,21 +145,22 @@ def serve():
                 break
 
     def inspect(path, root, buffers):
-        if not hardware:
-            hardware.append((*schema.current(), machine.monitors()))
-        return language.analyze(path, root, buffers, hardware[0])
+        nonlocal hardware
+        if hardware is None:
+            hardware = (*schema.current(), machine.monitors())
+        return language.analyze(path, root, buffers, hardware)
 
     async def validate(uri):
         await asyncio.sleep(0.075)
         doc = docs[uri]
         path = local(uri)
         root = boundary(path)
-        buffers = {
-            local(u): d.source.encode()
-            for u, d in docs.items()
-            if boundary(local(u)) == root
-        }
         try:
+            buffers = {
+                p: d.source.encode()
+                for u, d in docs.items()
+                if (p := local(u)) and boundary(p) == root
+            }
             result = await asyncio.get_running_loop().run_in_executor(
                 workers, inspect, path, root, buffers
             )
@@ -275,11 +277,12 @@ def serve():
         a = cache[uri]
         pos = doc.offset_at_position(params.position)
         offset = len(doc.source[:pos].encode())
+        path = str(local(uri))
         item = next(
             (
                 s
                 for s in a.cfg.settings
-                if s.file == str(local(uri))
+                if s.file == path
                 and s.start_byte is not None
                 and s.start_byte <= offset <= s.end_byte
                 and not s.derived
@@ -357,8 +360,9 @@ def serve():
             return []
         doc = docs[uri]
         result = []
+        path = local(uri)
         for fix in fixes.alternatives(
-            a.cfg, a.cfg, local(uri), doc.source.encode(), a.raw, a.monitors
+            a.cfg, a.cfg, path, doc.source.encode(), a.raw, a.monitors
         ):
             r = span(doc, fix.start, fix.end)
             if params.range.start.line <= r.start.line <= params.range.end.line:
@@ -374,7 +378,7 @@ def serve():
                 )
         for finding in a.raw:
             if (
-                finding.source == str(local(uri))
+                finding.source == str(path)
                 and finding.line_number == params.range.start.line + 1
                 and finding.rule_id not in {"HYP-OK", "HYP-PART"}
             ):
@@ -527,6 +531,7 @@ def serve():
         for uri in list(docs) if workspace else [params.text_document.uri]:
             if not (a := await current(uri)):
                 continue
+            path = str(local(uri))
             for s in a.cfg.settings:
                 name = s.setting
                 if not name or (s.file, s.start_byte, name) in seen:
@@ -535,7 +540,7 @@ def serve():
                     workspace
                     and params.query.lower() not in name.lower()
                     or not workspace
-                    and s.file != str(local(uri))
+                    and s.file != path
                 ):
                     continue
                 peer = doc_for(a.cfg, s.file)
@@ -593,7 +598,9 @@ def serve():
     def signature(params):
         doc = docs.get(params.text_document.uri)
         if doc:
-            line = doc.source[: doc.offset_at_position(params.position)].split("\n")[-1]
+            line = doc.source[: doc.offset_at_position(params.position)].rpartition(
+                "\n"
+            )[2]
             match = re.search(r"hl\.(\w+)\([^)]*$", line)
             if match and match[1] in language.API:
                 return t.SignatureHelp(
@@ -626,6 +633,8 @@ def serve():
         root = boundary(local(uri))
 
         def generate():
+            from . import preview
+
             prior = None
             if compare:
                 prior = language.Loader(Path(a.cfg.root), {}, boundary=root).load()

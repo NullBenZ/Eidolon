@@ -1,4 +1,4 @@
-import argparse
+import functools
 import os
 import signal
 import sys
@@ -14,8 +14,12 @@ def analyze(args):
         import json
         from dataclasses import fields
 
+        @functools.cache
+        def names(cls):
+            return tuple(f.name for f in fields(cls))
+
         def record(item):
-            return {f.name: getattr(item, f.name) for f in fields(item)}
+            return {name: getattr(item, name) for name in names(type(item))}
 
         print(
             json.dumps(
@@ -87,7 +91,7 @@ def preview_command(args, options):
         from .adapters.hyprland import parse_config
 
         prior = parse_config("")
-    outputs = machine.monitors()
+    outputs = machine.monitors() if os.getenv("HYPRLAND_INSTANCE_SIGNATURE") else None
     if args.frames:
         if args.monitor or args.output:
             raise ValueError(
@@ -130,13 +134,8 @@ def preview_command(args, options):
 
 
 def arguments(argv):
-    parser = argparse.ArgumentParser(
-        prog="eidolon",
-        description="EIDOLON: A Linux config impact analyzer. See the consequences before you commit the change.",
-    )
     if (not argv or argv == ["--no-color"]) and compatible():
         argv = ["tui", *argv]
-    verbs = parser.add_subparsers(dest="command")
     commands = {
         "lsp": "Serve editor requests over stdio",
         "try": "Edit and temporarily apply literal appearance settings",
@@ -157,21 +156,30 @@ def arguments(argv):
         "preview": "Render an isolated desktop or a labeled simulation",
         "screenshot": "Capture the current desktop explicitly with grim",
     }
-    selected = argv[0] if argv else None
+    if not argv or argv in (["--no-color"], ["--help"], ["-h"]):
+        print("usage: eidolon [-h] COMMAND ...\n")
+        print("EIDOLON: A Linux config impact analyzer.\n")
+        for name, description in commands.items():
+            print(f"  {name:<12} {description}")
+        print("\nRun eidolon COMMAND --help for options.")
+        return None
+
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="eidolon")
+    verbs = parser.add_subparsers(dest="command")
+    selected = argv[0]
     # Full command inventory for help and errors. Build just one parser otherwise.
     for cmd in [selected] if selected in commands else commands:
         help_text = commands[cmd]
         p = verbs.add_parser(cmd, help=help_text, description=help_text)
         if selected == cmd:
             command_options(p, cmd)
-    if not argv or argv == ["--no-color"]:
-        parser.print_help()
-        return None
     return parser.parse_args(argv)
 
 
 def command_options(p, cmd):
-    from pathlib import Path
+    import argparse
 
     p.add_argument("--no-color", action="store_true", help="Disable terminal colors")
     if cmd in {"status", "history", "rollback", "recover"}:
@@ -260,6 +268,8 @@ def command_options(p, cmd):
         )
         p.add_argument("--ai", action=argparse.BooleanOptionalAction)
     if cmd in {"preview", "suggest", "edit"}:
+        from pathlib import Path
+
         p.add_argument(
             "--gpu",
             metavar="RENDER_NODE",

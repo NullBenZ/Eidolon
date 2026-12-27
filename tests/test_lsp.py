@@ -296,3 +296,84 @@ def test_position_units(encoding, units):
     )
     pos = span(doc, 4, 11)
     assert pos.start.line == 1 and pos.end.line == 1 and pos.end.character == units
+
+
+def test_repeated_unsaved_updates_and_document_queries(client, tmp_path):
+    path = tmp_path / "hyprland.conf"
+    path.write_text("general:gaps_out=7\n")
+    doc = {"uri": path.as_uri()}
+    client.send(
+        "textDocument/didOpen",
+        {
+            "textDocument": dict(
+                doc, languageId="hyprlang", text=path.read_text(), version=1
+            )
+        },
+    )
+    for n in range(2, 102):
+        text = f"general {{\n gaps_out={n}\n}}\nbind=SUPER,T,exec,sh\n"
+        client.send(
+            "textDocument/didChange",
+            {
+                "textDocument": dict(doc, version=n),
+                "contentChanges": [{"text": text}],
+            },
+        )
+    pos = {"textDocument": doc, "position": {"line": 1, "character": 4}}
+    hover = client.ask("textDocument/hover", pos)
+    assert "101" in str(hover)
+    assert "general.gaps_out" in str(
+        client.ask("textDocument/documentSymbol", {"textDocument": doc})
+    )
+    assert "general.gaps_out" in str(client.ask("workspace/symbol", {"query": "gaps"}))
+    folds = client.ask("textDocument/foldingRange", {"textDocument": doc})
+    assert folds[0]["startLine"] == 0 and folds[0]["endLine"] == 2
+    lines = client.ask(
+        "textDocument/selectionRange",
+        {"textDocument": doc, "positions": [pos["position"]]},
+    )
+    assert lines[0]["range"]["end"]["character"] == len(" gaps_out=101")
+    signature = client.ask(
+        "textDocument/signatureHelp", dict(pos, position={"line": 3, "character": 8})
+    )
+    assert "dispatcher" in signature["signatures"][0]["label"]
+    assert path.read_text() == "general:gaps_out=7\n"
+
+
+def test_watched_dependency_and_buffer_close(client, tmp_path):
+    root = tmp_path / "hyprland.conf"
+    child = tmp_path / "part.conf"
+    child.write_text("$gap=5\n")
+    uri = root.as_uri()
+    doc = {"uri": uri}
+    client.send(
+        "textDocument/didOpen",
+        {
+            "textDocument": dict(
+                doc,
+                languageId="hyprlang",
+                text="source=part.conf\ndecoration:rounding=$gap",
+                version=1,
+            )
+        },
+    )
+    assert not client.diagnostics(uri, 1)
+    child.write_text("$gap=-1\n")
+    client.send(
+        "workspace/didChangeWatchedFiles",
+        {"changes": [{"uri": child.as_uri(), "type": 2}]},
+    )
+    assert any(i["code"] == "HYP-VALUE" for i in client.diagnostics(uri, 1))
+    child_doc = {"uri": child.as_uri()}
+    client.send(
+        "textDocument/didOpen",
+        {
+            "textDocument": dict(
+                child_doc, languageId="hyprlang", text="$gap=9", version=2
+            )
+        },
+    )
+    assert not client.diagnostics(uri, 1)
+    client.send("textDocument/didClose", {"textDocument": child_doc})
+    assert any(i["code"] == "HYP-VALUE" for i in client.diagnostics(uri, 1))
+    assert child.read_text() == "$gap=-1\n"

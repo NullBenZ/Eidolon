@@ -42,15 +42,16 @@ def analyze(path, boundary, buffers, machine):
     raise ValueError("Document is not reachable")
 
 
+def items(values, detail):
+    return dict.fromkeys(sorted(values), detail)
+
+
 def complete(analysis, path, prefix):
     cfg = analysis.cfg
-    line = prefix.split("\n")[-1].lstrip()
+    line = prefix.rpartition("\n")[2].lstrip()
     lua = path.suffix == ".lua"
     if line.startswith("--" if lua else "#"):
         return {}
-
-    def items(values, detail):
-        return dict.fromkeys(sorted(values), detail)
 
     if re.search(r"\$\w*$", line) and not lua:
         return items(cfg.variables, "Configuration variable")
@@ -161,7 +162,11 @@ def complete(analysis, path, prefix):
                 )
             )
         return result
-    args = fields(value)
+    return value_completions(analysis, section, key, fields(value))
+
+
+def value_completions(analysis, section, key, args):
+    cfg = analysis.cfg
     if key.startswith("bind"):
         part = len(args) - 1
         if not part:

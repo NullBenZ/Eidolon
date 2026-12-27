@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, Field, field_validator
 
+from .diagnostics import redact
 from .proposals import allowed
 from .settings import AI
 
@@ -148,19 +149,6 @@ BASES = {
     "anthropic": "https://api.anthropic.com/v1",
     "ollama": "http://127.0.0.1:11434",
 }
-
-
-def redact(value: str):
-    value = re.sub(
-        r"(?i)\b(?:\w*(?:token|password|passwd|secret|api[_-]?key|authorization)\w*)\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\n,;]+)",
-        "[redacted]",
-        value,
-    )
-    return re.sub(
-        r"(?i)\b(?:bearer\s+\S+|sk-[\w-]+|AIza[\w-]+|gh[pousr]_[\w-]+|https?://\S+@\S+)",
-        "[redacted]",
-        value,
-    )
 
 
 def _parse(raw, schema):

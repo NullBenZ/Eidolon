@@ -126,7 +126,15 @@ def _unchanged(path, info, original):
 
 def _publish(tmp, staged, data, path, info, original):
     """Use the same final conflict checks on apply, undo and recovery."""
-    if tmp.lstat().st_nlink != 1 or identity(tmp) != staged or read_config(tmp) != data:
+    staged_info = tmp.lstat()
+    if (
+        staged_info.st_nlink != 1
+        or staged_info.st_uid != info.st_uid
+        or staged_info.st_gid != info.st_gid
+        or stat.S_IMODE(staged_info.st_mode) != (info.st_mode & 0o777)
+        or identity(tmp) != staged
+        or read_config(tmp) != data
+    ):
         raise ValueError("Staged file changed")
     _unchanged(path, info, original)
     os.replace(tmp, path)

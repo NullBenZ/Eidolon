@@ -6,11 +6,9 @@ from pathlib import Path
 from typing import get_args
 from urllib.parse import urlsplit
 
-import tomlkit
-
-from .. import ai, core
+from ..diagnostics import redact
 from ..paths import base, settings_path
-from ..settings import Settings, load_settings
+from ..settings import Settings, editor_command, load_settings
 
 SECTIONS = {
     "General": ["editor.command", "ui.root", "ui.startup", "ui.confirm_exit"],
@@ -46,8 +44,8 @@ SECTIONS = {
 def options(settings, key):
     section, name = key.split(".")
     obj = getattr(settings, section)
-    field = type(obj).model_fields[name]
-    return getattr(obj, name), field.default, get_args(field.annotation)
+    cls = type(obj)
+    return getattr(obj, name), getattr(cls, name), get_args(cls.__annotations__[name])
 
 
 def write(path, text, expected):
@@ -71,6 +69,8 @@ def write(path, text, expected):
 
 
 def save(settings, key, value):
+    import tomlkit
+
     path = settings_path()
     original = path.read_text() if path.exists() else ""
     if load_settings() != settings:
@@ -81,11 +81,11 @@ def save(settings, key, value):
         doc[section] = tomlkit.table()
     try:
         if isinstance(value, str) and (
-            ai.redact(value) != value or not value.isprintable() and value
+            redact(value) != value or not value.isprintable() and value
         ):
             raise ValueError()
         if key == "editor.command":
-            core.editor_command(value)
+            editor_command(value)
         if key == "ui.root" and value and not Path(value).expanduser().is_file():
             raise ValueError()
         if key == "ai.base_url" and value:

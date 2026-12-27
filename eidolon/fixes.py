@@ -1,6 +1,7 @@
 """Literal byte-span corrections. Recompute after every individual selection."""
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from difflib import get_close_matches
 from pathlib import Path
@@ -118,21 +119,91 @@ def monitor_choices(s, prior, ids, monitors, outputs, offer):
                 offer("output", m.name, "Select " + m.name)
 
 
+def source_choices(path, s, data):
+    from itertools import islice
+
+    entries = list(islice(path.parent.iterdir(), 513))
+    if len(entries) > 512:
+        return
+    names = [
+        p.name
+        for p in entries
+        if p != path
+        and p.suffix == ".conf"
+        and not p.is_symlink()
+        and p.is_file()
+        and re.fullmatch(r"[\w-]+\.conf", p.name)
+    ]
+    candidates = get_close_matches(s.value, names, n=2, cutoff=0.86)
+    value = s.value.encode()
+    if len(candidates) == 1 and data[s.start_byte : s.end_byte].count(value) == 1:
+        pos = data.index(value, s.start_byte, s.end_byte)
+        yield Fix(
+            f"Use source {candidates[0]}",
+            pos,
+            pos + len(value),
+            value,
+            candidates[0].encode(),
+        )
+
+
+def value_choices(key, options, types, prior, offer):
+    values = []
+    meta = options.get(key, {})
+    if key in BOOLEANS or meta.get("type") == "boolean" or types.get(key) == "boolean":
+        values = ["true", "false"]
+    elif key in OPACITY:
+        values = ["1.0"]
+    elif (
+        key in INTS
+        or key in GAPS
+        or key in {"decoration.rounding_power", "master.mfact"}
+    ):
+        values = ["1"]
+    for bound in ("minimum", "maximum"):
+        value = meta.get(bound)
+        if value is not None and validate(key, str(value), options) == "":
+            values.append(str(value))
+    for value in values:
+        offer("value", value, f"Set {key} to {value}")
+    if (
+        prior
+        and validate(key, prior.value) == ""
+        and re.fullmatch(r"-?[\d.]+|true|false", prior.value)
+    ):
+        offer("value", prior.value, "Restore " + prior.value)
+
+
+def by_target(cfg, records, attribute):
+    """Index once per review. Multiple symlinks may share a target."""
+    targets = {name: real for name, (real, _) in cfg.files.items()}
+    grouped = defaultdict(list)
+    for item in records:
+        name = getattr(item, attribute)
+        if name not in targets:
+            targets[name] = str(Path(name).resolve())
+        grouped[targets[name]].append(item)
+    return grouped
+
+
 def alternatives(old, new, path, data, findings, monitors):
+    before = by_target(old, old.settings, "file")
+    after = by_target(new, new.settings, "file")
+    return file_choices(
+        before[str(path)], after[str(path)], new, path, data, findings, monitors
+    )
+
+
+def file_choices(before, after, new, path, data, findings, monitors):
     lua = path.suffix == ".lua"
     lines = data.splitlines(keepends=True)
     offsets = [0]
     for line in lines:
         offsets.append(offsets[-1] + len(line))
 
-    def matches(cfg, file):
-        if file in cfg.files:
-            return cfg.files[file][0] == str(path)
-        return Path(file).resolve() == path
-
     previous = {}
-    for s in old.settings:
-        if not s.overridden and matches(old, s.file) and not s.dependencies:
+    for s in before:
+        if not s.overridden and not s.dependencies:
             previous[s.setting, getattr(s, "name", "")] = s
     rules = {}
     for f in findings:
@@ -140,7 +211,7 @@ def alternatives(old, new, path, data, findings, monitors):
     fixes = []
     types = installed_types()
     known = new.options.keys() or (BOOLEANS | INTS | GAPS | NESTED | types.keys())
-    for s in new.settings:
+    for s in after:
         if (
             s.overridden
             or s.dependencies
@@ -153,7 +224,6 @@ def alternatives(old, new, path, data, findings, monitors):
             or s.derived
             or s.scope
             or not s.setting
-            or not matches(new, s.file)
         ):
             continue
         monitor = s.category == "Monitor"
@@ -164,34 +234,7 @@ def alternatives(old, new, path, data, findings, monitors):
             and s.setting == "source"
             and re.fullmatch(r"[\w-]+\.conf", s.value)
         ):
-            from itertools import islice
-
-            entries = list(islice(path.parent.iterdir(), 513))
-            if len(entries) > 512:
-                continue
-            names = [
-                p.name
-                for p in entries
-                if p != path
-                and p.suffix == ".conf"
-                and not p.is_symlink()
-                and p.is_file()
-                and re.fullmatch(r"[\w-]+\.conf", p.name)
-            ]
-            candidates = get_close_matches(s.value, names, n=2, cutoff=0.86)
-            if len(candidates) == 1:
-                value = s.value.encode()
-                if data[s.start_byte : s.end_byte].count(value) == 1:
-                    pos = data.index(value, s.start_byte, s.end_byte)
-                    fixes.append(
-                        Fix(
-                            f"Use source {candidates[0]}",
-                            pos,
-                            pos + len(value),
-                            value,
-                            candidates[0].encode(),
-                        )
-                    )
+            fixes.extend(source_choices(path, s, data))
         if "HYP-005" in ids:
             fixes.extend(executable_fixes(s, data))
         if (
@@ -242,34 +285,7 @@ def alternatives(old, new, path, data, findings, monitors):
         if monitor:
             monitor_choices(s, prior, ids, monitors or (), new.monitors, offer)
         elif "HYP-VALUE" in ids:
-            values = []
-            meta = new.options.get(key, {})
-            if (
-                key in BOOLEANS
-                or meta.get("type") == "boolean"
-                or types.get(key) == "boolean"
-            ):
-                values = ["true", "false"]
-            elif key in OPACITY:
-                values = ["1.0"]
-            elif (
-                key in INTS
-                or key in GAPS
-                or key in {"decoration.rounding_power", "master.mfact"}
-            ):
-                values = ["1"]
-            for bound in ("minimum", "maximum"):
-                value = meta.get(bound)
-                if value is not None and validate(key, str(value), new.options) == "":
-                    values.append(str(value))
-            for value in values:
-                offer("value", value, f"Set {key} to {value}")
-            if (
-                prior
-                and validate(key, prior.value) == ""
-                and re.fullmatch(r"-?[\d.]+|true|false", prior.value)
-            ):
-                offer("value", prior.value, "Restore " + prior.value)
+            value_choices(key, new.options, types, prior, offer)
         elif (
             "key" in fields
             and key not in known

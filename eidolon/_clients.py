@@ -22,16 +22,14 @@ else:
     from scene import app
 
 windows: list = []
-background = Image.open("/input/wall.png")
+background = Image.open("/input/wall.png").convert("RGB")
 
 
 def paint(window, cr, index):
     size = window.get_allocated_width(), window.get_allocated_height()
     if min(size) < 20:
         return True
-    picture = (
-        ImageOps.fit(background, size) if index < 0 else app(size, index, 1)
-    ).convert("RGB")
+    picture = ImageOps.fit(background, size) if index < 0 else app(size, index, 1)
     buffer = GdkPixbuf.Pixbuf.new_from_bytes(
         GLib.Bytes.new(picture.tobytes()),
         GdkPixbuf.Colorspace.RGB,

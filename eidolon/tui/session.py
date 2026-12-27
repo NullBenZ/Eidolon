@@ -8,15 +8,16 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import ai, capabilities, core, fixes, nested, storage
+from .. import capabilities, fixes, nested, storage
 from ..adapters.hyprland import machine, schema
 from ..adapters.hyprland.comparator import review_changes
 from ..adapters.hyprland.loader import load_config, snapshot
 from ..analysis import Analysis, analyze
-from ..diagnostics import safe_text
+from ..diagnostics import redact, safe_text
 from ..diff import compute_diff
 from ..paths import cache, sessions
 from ..proposals import _apply_suggestion_to_content, _filter_suggested_lines, allowed
+from ..settings import editor_command
 
 __all__ = ["Analysis", "Draft", "analyze"]
 
@@ -31,7 +32,7 @@ def clean(value, key_env="EIDOLON_API_KEY"):
         r"\1 [redacted]",
         text,
     )
-    return ai.redact(text)
+    return redact(text)
 
 
 def discover(root, editor):
@@ -39,11 +40,13 @@ def discover(root, editor):
         path = Path(root).expanduser().absolute() if root else capabilities.root()
     except ValueError:
         path = None
-    info = machine.query("version") if shutil.which("hyprctl") else None
+    info = (
+        machine.query("version") if os.getenv("HYPRLAND_INSTANCE_SIGNATURE") else None
+    )
     version = info.get("version") if isinstance(info, dict) else None
     state = version or ("installed" if shutil.which("Hyprland") else "missing")
     backend = "simulation" if nested.missing() else "native host · untested"
-    return path, state, backend, Path(core.editor_command(editor)[0]).name
+    return path, state, backend, Path(editor_command(editor)[0]).name
 
 
 @dataclass
@@ -86,6 +89,8 @@ class Draft:
         )
 
     def commit(self):
+        from .. import core
+
         return core.commit(
             self.link,
             self.path,
@@ -98,7 +103,7 @@ class Draft:
 
 
 def editor_bytes(command, link, line, data):
-    argv = core.editor_command(command)
+    argv = editor_command(command)
     name = Path(argv[0]).name
     with tempfile.TemporaryDirectory(dir=sessions(), prefix="eidolon-edit-") as folder:
         draft = Path(folder) / ("draft" + link.suffix)
@@ -222,6 +227,8 @@ def proposed(base, lines):
 
 
 def suggest(base, settings, text):
+    from .. import ai
+
     provider = ai.get_provider(settings)
     if not settings.enabled or not provider.is_configured:
         raise ValueError("AI unavailable. Try /model, /fix or /edit.")
@@ -244,6 +251,8 @@ def suggest(base, settings, text):
 
 
 def explain(settings, f):
+    from .. import ai
+
     if not settings.enabled:
         raise ValueError("AI disabled.")
     # Share rule metadata, never commands, values, locations or source.

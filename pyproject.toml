@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "eidolon"
 version = "0.1.0"
-description = "A Linux config impact analyzer. See the consequences before you commit the change."
+description = "Analyze, preview and safely review Hyprland configuration changes."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

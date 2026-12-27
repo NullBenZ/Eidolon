@@ -1,4 +1,11 @@
+"""Strict scalar settings shared by the CLI, TUI and renderer."""
+
+import os
+import re
+import shlex
 import sys
+from dataclasses import dataclass, field, fields, replace
+from typing import Literal, get_args
 
 from .paths import settings_path
 
@@ -6,15 +13,29 @@ if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
-from typing import Literal
-
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
-class Section(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+@dataclass(kw_only=True)
+class Section:
+    def __post_init__(self):
+        # Settings contain only scalars and string choices. No TOML coercion.
+        for option in fields(self):
+            value = getattr(self, option.name)
+            choices = get_args(option.type)
+            if choices:
+                valid = value in choices
+            elif option.type is float:
+                valid = type(value) in (float, int)
+            else:
+                valid = type(value) is option.type
+            if not valid:
+                raise ValueError(f"Invalid setting {option.name}")
+
+    def model_copy(self, *, update=None):
+        return replace(self, **(update or {}))
 
 
+@dataclass(kw_only=True)
 class AI(Section):
     enabled: bool = False
     provider: Literal[
@@ -28,16 +49,25 @@ class AI(Section):
     ] = "openai-compatible"
     model: str = ""
     base_url: str = ""
-    api_key_env: str = Field(default="EIDOLON_API_KEY", pattern=r"^[A-Za-z_]\w*$")
-    timeout: float = Field(default=20, gt=0, le=180)
+    api_key_env: str = "EIDOLON_API_KEY"
+    timeout: float = 20
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not 0 < self.timeout <= 180 or not re.fullmatch(
+            r"[A-Za-z_]\w*", self.api_key_env
+        ):
+            raise ValueError("Invalid AI timeout or key variable")
 
 
+@dataclass(kw_only=True)
 class Editor(Section):
     command: str = ""
 
 
+@dataclass(kw_only=True)
 class Preview(Section):
-    debounce_ms: int = Field(default=130, ge=50, le=2000)
+    debounce_ms: int = 80
     live_window: bool = True
     backend: Literal["auto", "nested", "simulated", "isolated"] = "auto"
     open_image: bool = False
@@ -46,11 +76,17 @@ class Preview(Section):
     keep_images: bool = False
     display: Literal["auto", "inline", "viewer", "text"] = "auto"
     comparison: Literal["side", "slider", "before", "after"] = "slider"
-    timeout: float = Field(default=15, ge=1, le=60)
+    timeout: float = 15
     wallpaper: str = ""
     gpu: str = ""
 
+    def __post_init__(self):
+        super().__post_init__()
+        if not 50 <= self.debounce_ms <= 2000 or not 1 <= self.timeout <= 60:
+            raise ValueError("Invalid preview debounce or timeout")
 
+
+@dataclass(kw_only=True)
 class UI(Section):
     root: str = ""
     startup: Literal["home", "check", "composer"] = "home"
@@ -66,11 +102,31 @@ class UI(Section):
     show_existing_issues: bool = False
 
 
-class Settings(Section):
-    ai: AI = AI()
-    editor: Editor = Editor()
-    preview: Preview = Preview()
-    ui: UI = UI()
+@dataclass(kw_only=True)
+class Settings:
+    ai: AI = field(default_factory=AI)
+    editor: Editor = field(default_factory=Editor)
+    preview: Preview = field(default_factory=Preview)
+    ui: UI = field(default_factory=UI)
+
+    def __post_init__(self):
+        for section in fields(self):
+            value = getattr(self, section.name)
+            if isinstance(value, dict):
+                setattr(self, section.name, section.type(**value))
+            elif not isinstance(value, section.type):
+                raise TypeError(f"Invalid settings section {section.name}")
+
+    @classmethod
+    def model_validate(cls, data):
+        return cls(**data)
+
+
+def editor_command(command=""):
+    argv = shlex.split(command or os.getenv("VISUAL") or os.getenv("EDITOR") or "nano")
+    if not argv:
+        raise ValueError("Specify an editor command")
+    return argv
 
 
 def load_settings(**overrides) -> Settings:
@@ -82,7 +138,7 @@ def load_settings(**overrides) -> Settings:
             raise TypeError("Expected an AI settings table")
         ai.update({k: v for k, v in overrides.items() if v is not None})
         return Settings.model_validate(data)
-    except (ValidationError, ValueError, TypeError):
+    except (ValueError, TypeError):
         raise ValueError(
             f"Invalid Eidolon settings or AI overrides. Check {path}"
         ) from None

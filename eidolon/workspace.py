@@ -61,30 +61,39 @@ class Workspace:
             raise
 
     def include(self, cfg):
+        # Publish one snapshot so the watcher never iterates a mutating dict.
+        files = self.files.copy()
+        size = sum(len(f.original) for f in files.values())
         for name, (real, expected) in cfg.files.items():
             real = Path(real)
-            if real in self.files:
-                if storage.digest(self.files[real].original) != expected:
+            if real in files:
+                if storage.digest(files[real].original) != expected:
                     raise ValueError(f"External conflict · {name}")
                 continue
             if real.is_relative_to(self.folder):
                 raise ValueError("A draft cannot include workspace files as sources")
-            if (
-                len(self.files) >= 512
-                or sum(len(f.original) for f in self.files.values()) >= 32 << 20
-            ):
-                raise ValueError("Live file limit exceeded")
             link = Path(name)
-            draft = self.folder / (f"{len(self.files):03}-" + link.name)
+            draft = self.folder / (f"{len(files):03}-" + link.name)
             data = cfg.source_text[name].encode()
+            size += len(data)
+            if len(files) >= 512 or size > 32 << 20:
+                raise ValueError("Live file limit exceeded")
             if storage.digest(data) != expected or storage.read_config(real) != data:
                 raise ValueError(f"External conflict · {name}")
-            with draft.open("xb") as stream:
-                stream.write(data)
-            self.files = {
-                **self.files,
-                real: File(link, real, draft, data, data, storage.identity(real)),
-            }
+            files[real] = File(link, real, draft, data, data, storage.identity(real))
+
+        created = []
+        try:
+            for path in files.keys() - self.files.keys():
+                item = files[path]
+                with item.draft.open("xb") as stream:
+                    created.append(item.draft)
+                    stream.write(item.data)
+        except OSError:
+            for draft in created:
+                draft.unlink(missing_ok=True)
+            raise
+        self.files = files
 
     @property
     def modified(self):

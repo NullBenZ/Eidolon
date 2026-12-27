@@ -1,16 +1,32 @@
-#Build private stuff
+# Local environments and credentials
 .venv/
+.env
+.env.local
+.env.*.local
+
+# Python builds and test results
 __pycache__/
 *.pyc
-.env
-*.bak
-.pytest_cache/
 *.egg-info/
-
-dist/
-build/
+/dist/
+/build/
+.pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+/htmlcov/
+/coverage.xml
+/coverage.json
+
+# Local backups
+*.bak
 *.pre-undo
 *.restored
 
-editors/vscode/node_modules/
+# Editor dependencies and per-user files
+/editors/vscode/node_modules/
+/.vscode/
+/.idea/
+*.swp
+*.swo

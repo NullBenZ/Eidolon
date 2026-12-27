@@ -109,3 +109,16 @@ def safe_text(value):
         "?",
         str(value).encode("utf8", "replace").decode(),
     )
+
+
+def redact(value: str):
+    value = re.sub(
+        r"(?i)\b(?:\w*(?:token|password|passwd|secret|api[_-]?key|authorization)\w*)\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\n,;]+)",
+        "[redacted]",
+        value,
+    )
+    return re.sub(
+        r"(?i)\b(?:bearer\s+\S+|sk-[\w-]+|AIza[\w-]+|gh[pousr]_[\w-]+|https?://\S+@\S+)",
+        "[redacted]",
+        value,
+    )

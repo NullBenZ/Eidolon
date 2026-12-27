@@ -147,6 +147,8 @@ class Live:
         self.notify()
 
     def request(self, mode=None):
+        if self.writer is None:
+            return
         if mode:
             self.mode = mode
         try:
@@ -179,12 +181,15 @@ class Live:
         self.notify()
 
     def close(self):
+        if self.writer is None:
+            return
         self.stop.set()
         self.request()
         if self.thread.ident:
             self.thread.join()
         os.close(self.reader)
         os.close(self.writer)
+        self.writer = None
         self.temp.cleanup()
 
     def drop_scene(self):
@@ -299,7 +304,9 @@ class Live:
         reply = os.read(self.viewer.stdout.fileno(), 4096)
         if not reply:
             if self.viewer.wait():
-                self.viewer_error = "GTK viewer unavailable · check system Python and display"
+                self.viewer_error = (
+                    "GTK viewer unavailable · check system Python and display"
+                )
             self.viewer.stdin.close()
             self.viewer.stdout.close()
             self.viewer = None

@@ -246,3 +246,145 @@ def test_cli_status_rollback_and_history(target, capsys):
     assert "rolled back" in capsys.readouterr().out
     assert main(["recover"]) == 0
     assert "No pending transaction" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("damage", ["chmod", "backup", "hardlink"])
+def test_confirm_rechecks_staged_permissions_and_backup(target, damage):
+    from pathlib import Path
+
+    tx = begin(target)
+    backup = Path(tx["entries"][0]["backup"])
+    alias = target.with_name("alias")
+    if damage == "chmod":
+        target.chmod(0o600)
+    elif damage == "backup":
+        backup.write_bytes(b"corrupt")
+    else:
+        alias.hardlink_to(target)
+    with pytest.raises(ValueError):
+        trial.finish(tx["id"], True)
+    assert trial.record()["state"] == "pending"
+    assert target.read_bytes() == NEW
+    target.chmod(0o640)
+    alias.unlink(missing_ok=True)
+    backup.write_bytes(OLD)
+    assert trial.recover("rollback")[0].startswith("Restored")
+    assert target.read_bytes() == OLD
+
+
+def test_interrupted_write_recover_through_cli(target, monkeypatch):
+    from eidolon.cli import main
+
+    sync = storage._sync
+
+    def crash_after_publish(folder):
+        if folder == target.parent and target.read_bytes() == NEW:
+            raise KeyboardInterrupt
+        sync(folder)
+
+    monkeypatch.setattr(storage, "_sync", crash_after_publish)
+    with pytest.raises(KeyboardInterrupt):
+        storage.replace_many({target: (OLD, NEW)}, lambda: None)
+    assert target.read_bytes() == NEW
+    assert trial.recover("status") == ["Interrupted save · use eidolon recover"]
+    assert not trial.recover("startup")
+    assert main(["recover"]) == 0
+    assert target.read_bytes() == OLD and not storage.journal().exists()
+
+
+def test_no_confirmation_after_deadline(target, monkeypatch):
+    tx = begin(target)
+    monkeypatch.setattr(trial, "clock", lambda: tx["deadline"])
+    with pytest.raises(ValueError, match="Expired"):
+        trial.finish(tx["id"], True)
+    assert trial.remaining(tx) == 0
+    trial.recover("startup")
+    assert target.read_bytes() == OLD
+
+
+def test_durable_confirm_survives_history_failure(target, monkeypatch):
+    tx = begin(target)
+    save = storage.save_record
+
+    def fail_history(path, data):
+        if path.name == "history.json":
+            raise OSError("disk full")
+        save(path, data)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(storage, "save_record", fail_history)
+        with pytest.raises(OSError, match="disk full"):
+            trial.finish(tx["id"], True)
+    assert trial.record()["state"] == "confirmed"
+    assert trial.recover("startup") == ["Already confirmed"]
+    assert target.read_bytes() == NEW and trial.history()[0]["state"] == "confirmed"
+
+
+@pytest.mark.parametrize("reply", [b"rejected", b"ok"])
+def test_private_reload_rejects_errors(target, monkeypatch, reply):
+    pid = os.getpid()
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "test")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(target.parent))
+    monkeypatch.setattr(trial.machine, "pid", lambda: pid)
+    monkeypatch.setattr(trial.machine, "watched", lambda paths: paths[0])
+    socket = target.parent / "hypr/test/.socket.sock"
+    socket.parent.mkdir(parents=True)
+    socket.touch()
+    requests = []
+
+    def verify(path, peer, request=None):
+        assert str(path) == str(socket) and peer == pid
+        requests.append(request)
+        return reply if request == b"/reload" else b'["bad config"]'
+
+    monkeypatch.setattr(trial, "verify", verify)
+    tx = {"compositor": trial.compositor(target)}
+    with pytest.raises(ValueError, match="rejected"):
+        trial.reload_checked(tx)
+    assert len(requests) == (3 if reply == b"ok" else 2)
+    socket.rename(socket.with_suffix(".old"))
+    socket.touch()
+    with pytest.raises(ValueError, match="changed"):
+        trial.reload_checked(tx)
+
+
+def test_reject_incomplete_transaction_metadata(target):
+    import json
+
+    tx = begin(target)
+    trial.finish(tx["id"])
+    for bad in [
+        dict(tx, state="bad"),
+        dict(tx, files={}),
+        dict(tx, files={str(target): ["relative", "hash", [1, 2]]}),
+        dict(tx, entries=[dict(tx["entries"][0], mode="bad")]),
+        {k: v for k, v in tx.items() if k != "start"},
+        {k: v for k, v in tx.items() if k != "pid"},
+    ]:
+        storage.save_record(storage.journal(), bad)
+        with pytest.raises(ValueError):
+            trial.recover("startup")
+        assert json.loads(storage.read_journal()) == bad and target.read_bytes() == OLD
+
+
+def test_literal_lua_trial_policy(target):
+    from eidolon.visual import assignment
+
+    lua = target.with_suffix(".lua")
+    text = assignment("general.gaps_in", "4")
+    lua.write_text(text)
+    trial.eligible(analyze(lua))
+    lua.write_text(text + "\n-- additional source")
+    with pytest.raises(ValueError, match="canonical"):
+        trial.eligible(analyze(lua))
+
+
+def test_trial_rejects_unsafe_invocations(target, monkeypatch):
+    base = analyze(target)
+    with pytest.raises(ValueError, match="Timeout"):
+        trial.start(base, base, 4)
+    with pytest.raises(ValueError, match="No changes"):
+        trial.start(base, base)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    with pytest.raises(PermissionError):
+        trial.start(base, base)

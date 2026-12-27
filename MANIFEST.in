@@ -1,11 +1,8 @@
-include tools/build-host.sh tools/verify-previews.py docs/gaps-out.png
 include install.sh
-include tools/measure.py tests/__init__.py tools/verify-install.py IMPLEMENTATION_STATUS.md
+include tools/build-host.sh tools/benchmark.py tools/measure.py
+include tools/verify-install.py tools/verify-previews.py tools/verify-live.py
+recursive-include tests *.py
 recursive-include tests/fixtures *.txt *.conf
-recursive-include docs/terminal *.png
-include tools/verify-live.py docs/live-comparison.png docs/live-drafts.mp4
-include ARCHITECTURE.md LEARNING_MAP.md docs/phase-8.5.md
-include tests/conftest.py
-include tools/benchmark.py
+recursive-include docs *.png *.mp4
 recursive-include editors *.lua extension.js package.json package-lock.json
 prune editors/vscode/node_modules

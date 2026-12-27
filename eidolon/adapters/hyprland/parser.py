@@ -165,7 +165,9 @@ class Parser:
                     raise ValueError("Variable dependency limit exceeded")
             deps = list(direct)
             unresolved = [m[1] or m[2] for m in VARIABLE.finditer(effective)]
-        self.total += len(effective) + len(raw) + sum(len(d) for d in deps)
+        self.total += len(effective) + len(raw)
+        if deps:
+            self.total += sum(map(len, deps))
         if self.total > 32 * 1024 * 1024 or len(cfg.settings) >= 100000:
             raise ValueError("Configuration expansion limit exceeded")
         key = key if key.startswith("$") else normalize(key)
@@ -193,8 +195,9 @@ class Parser:
         item = None
         if key.startswith("$"):
             if not lua:
-                cfg.variables[key[1:]] = self.variables[key[1:]] = effective
-                self.origins[key[1:]] = deps
+                name = key[1:]
+                cfg.variables[name] = self.variables[name] = effective
+                self.origins[name] = deps
             item = Directive(**common, category="Variable")
         elif key == "monitor":
             parts = fields(effective)
@@ -298,18 +301,23 @@ class Parser:
         self.config.source_text[file] = content
         lines = content.splitlines()
         offsets = [0]
+        ascii_text = content.isascii()
         for line in content.splitlines(True):
-            offsets.append(offsets[-1] + len(line.encode()))
+            offsets.append(
+                offsets[-1] + (len(line) if ascii_text else len(line.encode()))
+            )
         conditions: list[tuple[bool, int, str]] = []
         disabled = 0
         stack: list[tuple[str, int, str, int]] = []
         for n, raw in enumerate(lines, 1):
             if len(raw) > MAX_VALUE:
                 raise ValueError(f"Line too long at {file}:{n}")
-            self.span = (offsets[n - 1], offsets[n - 1] + len(raw.encode()), n)
+            offset = offsets[n - 1]
             stripped = raw.lstrip()
-            words = stripped[1:].split() if stripped.startswith("#") else []
-            if words[:1] == ["hyprlang"]:
+            if stripped.startswith("#") and (words := stripped[1:].split())[:1] == [
+                "hyprlang"
+            ]:
+                self.span = (offset, offset + len(raw.encode()), n)
                 if len(words) == 3 and words[1] == "if":
                     neg = words[2].startswith("!")
                     var = words[2].lstrip("!$")
@@ -347,9 +355,10 @@ class Parser:
                 self.config.inactive.append((file, n, raw))
                 continue
             for key, value, begin, end in scan(raw):
+                trimmed = raw[:end].rstrip()
                 self.span = (
-                    offsets[n - 1] + len(raw[:begin].encode()),
-                    offsets[n - 1] + len(raw[:end].rstrip().encode()),
+                    offset + (begin if ascii_text else len(raw[:begin].encode())),
+                    offset + (len(trimmed) if ascii_text else len(trimmed.encode())),
                     n,
                 )
                 if key == "}" and stack:
@@ -399,6 +408,8 @@ class Parser:
                         raw.strip(),
                         problem="Unmatched brace" if key == "}" else "",
                     )
+                elif not stack:
+                    self.add(file, n, raw, key, value)
                 else:
                     scope = "/".join(
                         f"{s}@{i}"

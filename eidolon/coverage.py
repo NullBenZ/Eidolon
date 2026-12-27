@@ -70,7 +70,8 @@ def measure(cfg, findings):
         if resolved and not s.overridden:
             option = cfg.options.get(s.setting)
             if s.category == "Keybind" or (
-                option and option.get("type") in {"integer", "number", "string", "boolean"}
+                option
+                and option.get("type") in {"integer", "number", "string", "boolean"}
             ):
                 row["runtime_candidates"] += 1
             visual = option and option.get("preview")
@@ -113,6 +114,11 @@ def measure(cfg, findings):
                     ],
                 }
             )
+    labels = Counter()
+    severities = Counter()
+    for finding in compact(findings):
+        labels[finding.label.value] += 1
+        severities[finding.severity.value] += 1
     totals = {k: sum(r[k] for r in rows.values()) for k in METRICS}
     return {
         "root": cfg.root,
@@ -131,8 +137,8 @@ def measure(cfg, findings):
         "runtime_evaluation": False,
         "runtime_resolved": None,
         "inactive_lines": len(cfg.inactive),
-        "findings": dict(Counter(f.label.value for f in compact(findings))),
-        "severity": dict(Counter(f.severity.value for f in compact(findings))),
+        "findings": dict(labels),
+        "severity": dict(severities),
     }
 
 

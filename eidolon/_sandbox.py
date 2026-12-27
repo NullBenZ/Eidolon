@@ -39,7 +39,7 @@ def wait(check, processes):
         result = check()
         if result:
             return result
-        time.sleep(0.04)
+        time.sleep(0.015)
 
 
 def identity(pid):
@@ -177,7 +177,9 @@ def main(width, height, scale, transform, device, live=False):
         updated = time.monotonic()
         previous = geometry()
         for _ in range(12):
-            time.sleep(0.12 if first else 0.065)
+            # Give GTK time to paint after mapping. For updates compare
+            # geometry across two 16 ms host frame intervals.
+            time.sleep(0.12 if first else 0.035)
             current = geometry()
             if (
                 len(current) == 3

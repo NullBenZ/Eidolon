@@ -77,15 +77,22 @@ class Loader:
                 ):
                     item.reason = "Source outside editor workspace or dynamic directory"
                     return
-                paths = sorted(Path(p) for p in islice(glob.iglob(str(pattern)), 513))
+                if glob.has_magic(str(pattern)):
+                    paths = sorted(
+                        Path(p) for p in islice(glob.iglob(str(pattern)), 513)
+                    )
+                else:
+                    paths = (
+                        [pattern] if pattern.exists() or pattern.is_symlink() else []
+                    )
                 if self.boundary:
+                    parent = pattern.parent.resolve()
                     paths = sorted(
                         set(paths)
                         | {
                             p
                             for p in self.overlays
-                            if p.parent == pattern.parent.resolve()
-                            and p.match(pattern.name)
+                            if p.parent == parent and p.match(pattern.name)
                         }
                     )
             if len(paths) > 512:

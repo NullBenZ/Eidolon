@@ -1,5 +1,6 @@
 """Shared read-only configuration snapshot for CLI, workspace and editors."""
 
+import os
 import time
 from dataclasses import dataclass
 from functools import cached_property
@@ -34,30 +35,34 @@ class Analysis:
         return measure(self.cfg, self.raw)
 
     def subset(self, kind):
-        return [
-            f
-            for f in self.findings
-            if kind == "all"
-            or (
-                f.label == "UNKNOWN"
-                if kind == "unknown"
-                else f.severity == kind.upper().rstrip("S")
-            )
-        ]
+        if kind == "all":
+            return self.findings.copy()
+        if kind == "unknown":
+            return [f for f in self.findings if f.label == "UNKNOWN"]
+        severity = kind.upper().rstrip("S")
+        return [f for f in self.findings if f.severity == severity]
 
     def choices(self, original, only=None, link=None):
         from . import fixes
 
         result = []
+        before = fixes.by_target(original, original.settings, "file")
+        after = fixes.by_target(self.cfg, self.cfg.settings, "file")
+        findings = fixes.by_target(self.cfg, self.raw, "source")
         for file, (real, _) in self.cfg.files.items():
             if (only and only.source != file) or (link and str(link) != file):
                 continue
             data = self.cfg.source_text[file].encode()
-            for fix in fixes.alternatives(
-                original, self.cfg, Path(real), data, self.raw, self.monitors
+            for fix in fixes.file_choices(
+                before[real],
+                after[real],
+                self.cfg,
+                Path(real),
+                data,
+                findings[real],
+                self.monitors,
             ):
-                line = data.count(b"\n", 0, fix.start) + 1
-                if not only or only.line_number == line:
+                if not only or only.line_number == data.count(b"\n", 0, fix.start) + 1:
                     result.append((Path(file), fix))
         return result
 
@@ -65,7 +70,13 @@ class Analysis:
 def analyze(path, root=None):
     start = time.perf_counter()
     cfg = load_config(path, root)
-    schema.attach(cfg, *schema.current())
-    result = Analysis(cfg, machine.monitors())
+    # hyprctl requires a session signature, even for the version query.
+    if os.getenv("HYPRLAND_INSTANCE_SIGNATURE"):
+        schema.attach(cfg, *schema.current())
+        monitors = machine.monitors()
+    else:
+        schema.attach(cfg)
+        monitors = None
+    result = Analysis(cfg, monitors)
     result.elapsed = (time.perf_counter() - start) * 1000
     return result

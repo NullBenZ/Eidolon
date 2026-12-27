@@ -1,7 +1,6 @@
 """Orchestrate review. Both manual and proposed edits use the same session."""
 
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -19,7 +18,7 @@ from .fixes import alternatives
 from .paths import sessions
 from .proposals import _apply_suggestion_to_content, _filter_suggested_lines, allowed
 from .report import compact_path, render_effect_view, say, show_finding, summary, unique
-from .settings import Settings
+from .settings import Settings, editor_command
 from .storage import backup_file, get_file_hash
 
 __all__ = [
@@ -42,13 +41,6 @@ def resolve_target(path: Path) -> Path:
         ):
             raise SystemExit(0)
     return real
-
-
-def editor_command(command=""):
-    argv = shlex.split(command or os.getenv("VISUAL") or os.getenv("EDITOR") or "nano")
-    if not argv:
-        raise ValueError("Specify an editor command")
-    return argv
 
 
 def run_editor(path: Path, command=""):

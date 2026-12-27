@@ -4,7 +4,7 @@ import json
 from functools import partial
 from pathlib import Path
 
-from .. import ai, capabilities, viewer
+from .. import capabilities, viewer
 from ..adapters.hyprland.comparator import visual
 from ..report import compact_path, count
 from . import preferences, session
@@ -42,20 +42,24 @@ class Eidolon(LiveShell):
         if name in DRAFT and not self.draft and not self.live:
             self.note("No draft · /edit or /fix", "warning")
             return
+        simple = {
+            "home": self.home,
+            "exit": self.leave,
+            "settings": self.settings_menu,
+            "discard": self.discard,
+            "review": self.review,
+        }
+        if name in simple:
+            simple[name]()
+            return
         if name == "clear":
             self.entries.clear()
             self.replay()
-        elif name == "home":
-            self.home()
-        elif name == "exit":
-            self.leave()
         elif name == "help":
             self.read(
                 "Keyboard and commands",
                 HELP.splitlines() + [f"/{n:<16}{s}" for n, s in COMMANDS.items()],
             )
-        elif name == "settings":
-            self.settings_menu()
         elif name == "theme":
             self.setting("ui.theme")
         elif name == "model":
@@ -66,15 +70,12 @@ class Eidolon(LiveShell):
                 lambda: capabilities.inventory(self.settings),
                 self.doctor,
             )
-        elif name == "discard":
-            self.discard()
-        elif name == "diff":
-            self.review()
-            self.raw()
-        elif name in {"apply", "review"}:
+        elif name in {"apply", "diff"}:
             self.review()
             if name == "apply":
                 self.apply_menu()
+            else:
+                self.raw()
         elif name in {"history", "undo", "analyze", "suggest"} and self.draft:
             self.blocked()
         elif name == "analyze" and not arg:
@@ -283,8 +284,7 @@ class Eidolon(LiveShell):
         return [
             f
             for f in self.analysis.findings
-            if f.severity != "ERROR"
-            and self.analysis.index.fingerprint(f) in keys
+            if f.severity != "ERROR" and self.analysis.index.fingerprint(f) in keys
         ]
 
     def inspect_group(self, kind):
@@ -867,6 +867,8 @@ class Eidolon(LiveShell):
                 )
             )
         if name == "AI":
+            from .. import ai
+
             settings = self.settings.ai
             provider = ai.get_provider(settings)
             self.note(

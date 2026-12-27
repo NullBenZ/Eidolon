@@ -8,8 +8,9 @@ from typing import ClassVar
 
 from textual.binding import Binding
 
-from .. import core, storage
+from .. import storage
 from ..report import compact_path
+from ..settings import editor_command
 from ..workspace import Workspace
 from .appearance import Controls
 from .editor import Editor, open_editor
@@ -367,7 +368,7 @@ class LiveShell(Controls, Shell):
         self.choose(file.link.name + " · private draft", rows)
 
     def external(self, file, line):
-        argv = core.editor_command(self.editor or self.settings.editor.command)
+        argv = editor_command(self.editor or self.settings.editor.command)
         file.read()
         name = Path(argv[0]).name
         if name in {"code", "code-oss", "codium", "subl", "gedit", "kate", "zed"}:

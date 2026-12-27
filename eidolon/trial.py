@@ -148,6 +148,12 @@ def record():
             targets.add(real)
         if any(row["target"] not in targets for row in data["entries"]):
             raise ValueError("Invalid transaction target")
+        if any(
+            type(row.get(key)) is not int
+            for row in data["entries"]
+            for key in ("mode", "gid")
+        ):
+            raise ValueError("Invalid transaction permissions")
         for key in ("start", "compositor"):
             if key not in data:
                 raise ValueError("Incomplete transaction")
@@ -170,6 +176,12 @@ def unchanged(tx, applied):
     for name, (real, old, inode) in tx["files"].items():
         path = Path(real)
         row = entries.get(real) if applied else None
+        if row:
+            info = storage.check_writable(path)
+            if info.st_mode != row["mode"] or info.st_gid != row["gid"]:
+                raise ValueError(f"Configuration permissions changed · {name}")
+            if storage.get_file_hash(Path(row["backup"])) != row["old"]:
+                raise ValueError(f"Trial backup changed · {name}")
         if (
             Path(name).resolve() != path
             or storage.identity(path) != (row["staged"] if row else inode)

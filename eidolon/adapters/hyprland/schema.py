@@ -28,7 +28,7 @@ def stub():
 
 
 @lru_cache(maxsize=4)
-def _types(path, mtime):
+def _types(path, identity):
     try:
         if path:
             return dict(
@@ -43,7 +43,13 @@ def _types(path, mtime):
 
 def stub_version():
     path = stub()
-    return (path, path.stat().st_mtime_ns) if path else (None, None)
+    if path:
+        try:
+            info = path.stat()
+        except OSError:
+            return None, None
+        return path, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+    return None, None
 
 
 def installed_types():
