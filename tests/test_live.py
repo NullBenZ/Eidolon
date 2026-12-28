@@ -6,11 +6,11 @@ import time
 
 import pytest
 
-from eidolon import live, nested, storage
-from eidolon.adapters.hyprland import machine
-from eidolon.settings import Preview
-from eidolon.tui.appearance import channel
-from eidolon.workspace import Workspace
+from subaru import live, nested, storage
+from subaru.adapters.hyprland import machine
+from subaru.settings import Preview
+from subaru.tui.appearance import channel
+from subaru.workspace import Workspace
 
 
 @pytest.fixture(autouse=True)

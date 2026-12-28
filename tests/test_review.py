@@ -4,13 +4,13 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from eidolon import core, preview, report, viewer
-from eidolon.adapters.hyprland import Mode, MonitorInfo, parse_config, run_checks
-from eidolon.adapters.hyprland.comparator import compare_configs
-from eidolon.adapters.hyprland.loader import load_config
-from eidolon.cli import main
-from eidolon.fixes import alternatives
-from eidolon.settings import load_settings
+from subaru import core, preview, report, viewer
+from subaru.adapters.hyprland import Mode, MonitorInfo, parse_config, run_checks
+from subaru.adapters.hyprland.comparator import compare_configs
+from subaru.adapters.hyprland.loader import load_config
+from subaru.cli import main
+from subaru.fixes import alternatives
+from subaru.settings import load_settings
 
 OUTPUTS = [
     MonitorInfo(
@@ -48,7 +48,7 @@ def test_theme(monkeypatch):
     b = parse_config("general:border_size=-2")
     report.render_effect_view(compare_configs(a, b, run_checks(b, Path(), [])))
     after = next(line for line in out.getvalue().splitlines() if "AFTER" in line)
-    assert "247;118;142" in after
+    assert "224;128;120" in after
     monkeypatch.setenv("NO_COLOR", "")
     report.configure("light")
     assert report.console.no_color
@@ -166,8 +166,8 @@ def test_new_error_confirmation(tmp_path, monkeypatch):
 
 def test_config(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    (tmp_path / "eidolon").mkdir()
-    (tmp_path / "eidolon/config.toml").write_text(
+    (tmp_path / "subaru").mkdir()
+    (tmp_path / "subaru/config.toml").write_text(
         '[ui]\ntheme="native"\n[preview]\nbackend="nested"\nkeep_images=true\ntimeout=4'
     )
     settings = load_settings()

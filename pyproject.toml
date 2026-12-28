@@ -3,8 +3,8 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "eidolon"
-version = "0.1.0"
+name = "subaru-hyprland"
+dynamic = ["version"]
 description = "Analyze, preview and safely review Hyprland configuration changes."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,13 +30,16 @@ dev = [
 ]
 
 [project.scripts]
-eidolon = "eidolon.cli:main"
+subaru = "subaru.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "subaru.__version__"}
 
 [tool.setuptools.package-data]
-eidolon = ["host.c", "viewer.html", "schema/*.json", "schema/*.txt"]
+subaru = ["host.c", "viewer.html", "schema/*.json", "schema/*.txt"]
 
 [tool.setuptools.packages.find]
-include = ["eidolon*"]
+include = ["subaru*"]
 
 # The sandbox clients import PyGObject from the system Python.
 [[tool.mypy.overrides]]

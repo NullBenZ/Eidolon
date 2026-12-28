@@ -14,14 +14,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from eidolon import nested, storage
-from eidolon.adapters.hyprland import machine, parse_config, run_checks
-from eidolon.adapters.hyprland.geometry import screen
-from eidolon.adapters.hyprland.loader import load_config
-from eidolon.cli import main
-from eidolon.settings import Preview
-from eidolon.tui import session
-from eidolon.workspace import Workspace
+from subaru import nested, storage
+from subaru.adapters.hyprland import machine, parse_config, run_checks
+from subaru.adapters.hyprland.geometry import screen
+from subaru.adapters.hyprland.loader import load_config
+from subaru.cli import main
+from subaru.settings import Preview
+from subaru.tui import session
+from subaru.workspace import Workspace
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def test_cli_import_boundaries(tmp_path):
     path.write_text("general:gaps_in=5")
     code = """
 import sys
-from eidolon.cli import main
+from subaru.cli import main
 try:
     main(sys.argv[1:])
 finally:
@@ -138,7 +138,7 @@ def test_changed_stage_is_not_published(tmp_path):
     path.write_bytes(b"old")
 
     def tamper():
-        next(tmp_path.glob(".eidolon-*")).write_bytes(b"other")
+        next(tmp_path.glob(".subaru-*")).write_bytes(b"other")
 
     with pytest.raises(ValueError, match="Staged"):
         storage.replace(path, b"approved", b"old", tamper)
@@ -319,14 +319,14 @@ def test_no_alias_to_changed_file(tmp_path):
 
 
 def test_unavailable_ai_extra(monkeypatch):
-    from eidolon import ai
-    from eidolon.settings import AI
+    from subaru import ai
+    from subaru.settings import AI
 
     monkeypatch.setitem(sys.modules, "httpx", None)
     settings = AI(enabled=True, provider="ollama", model="test")
     ok, message = ai.get_provider(settings).test_connection()
-    assert not ok and "eidolon[ai]" in message
-    with pytest.raises(ValueError, match=r"eidolon\[ai\]"):
+    assert not ok and "subaru-hyprland[ai]" in message
+    with pytest.raises(ValueError, match=r"subaru-hyprland\[ai\]"):
         ai.local_models(settings)
 
 
@@ -366,7 +366,7 @@ def test_recovery_rechecks_stage_before_rename(tmp_path, monkeypatch):
     read_hash = storage.get_file_hash
 
     def tamper(backup):
-        for stage in tmp_path.glob(".eidolon-*"):
+        for stage in tmp_path.glob(".subaru-*"):
             stage.write_bytes(b"unexpected")
         return read_hash(backup)
 
@@ -397,11 +397,11 @@ def test_damaged_backup_aborts_save(tmp_path, monkeypatch, many):
         else:
             storage.replace(config, b"new", b"old", lambda: None)
     assert config.read_bytes() == b"old"
-    assert not storage.journal().exists() and not list(tmp_path.glob(".eidolon-*"))
+    assert not storage.journal().exists() and not list(tmp_path.glob(".subaru-*"))
 
 
 def test_text_and_json_monitor_modes_agree(monkeypatch):
-    from eidolon.adapters.hyprland import parse_hyprctl_monitors
+    from subaru.adapters.hyprland import parse_hyprctl_monitors
 
     output = """
     availableModes: 1x1@2

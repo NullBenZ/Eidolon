@@ -3,11 +3,11 @@
 # Contradiction check
 # ---------------------------------------------------------------------------
 
-from eidolon.ai import _is_contradiction
+from subaru.ai import _is_contradiction
 
 
 def test_contradiction_check():
-    from eidolon.models import Finding, Label, Severity
+    from subaru.models import Finding, Label, Severity
     
     # Error finding
     f_err = Finding(

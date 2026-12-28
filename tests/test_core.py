@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from eidolon.core import (
+from subaru.core import (
     backup_file,
     get_file_hash,
     handle_edit,
@@ -33,7 +33,7 @@ def test_backup_file(tmp_path):
     assert backup_path.name.endswith(".bak")
 
 
-@patch("eidolon.core.Confirm.ask")
+@patch("subaru.core.Confirm.ask")
 def test_resolve_target_symlink_confirm(mock_confirm, tmp_path):
     real_file = tmp_path / "real.txt"
     real_file.write_text("real content")
@@ -45,7 +45,7 @@ def test_resolve_target_symlink_confirm(mock_confirm, tmp_path):
     assert resolved == real_file
 
 
-@patch("eidolon.core.Confirm.ask")
+@patch("subaru.core.Confirm.ask")
 def test_resolve_target_symlink_abort(mock_confirm, tmp_path):
     real_file = tmp_path / "real.txt"
     real_file.write_text("real content")
@@ -57,8 +57,8 @@ def test_resolve_target_symlink_abort(mock_confirm, tmp_path):
         resolve_target(symlink)
 
 
-@patch("eidolon.core.Prompt.ask")
-@patch("eidolon.core.subprocess.run")
+@patch("subaru.core.Prompt.ask")
+@patch("subaru.core.subprocess.run")
 def test_handle_edit_apply(mock_run, mock_prompt, tmp_path):
     test_file = tmp_path / "test.txt"
     test_file.write_text("original content")
@@ -84,8 +84,8 @@ def test_handle_edit_apply(mock_run, mock_prompt, tmp_path):
     assert backups[0].read_text() == "original content"
 
 
-@patch("eidolon.core.Prompt.ask")
-@patch("eidolon.core.subprocess.run")
+@patch("subaru.core.Prompt.ask")
+@patch("subaru.core.subprocess.run")
 def test_handle_edit_discard(mock_run, mock_prompt, tmp_path):
     test_file = tmp_path / "test.txt"
     test_file.write_text("original content")
@@ -108,8 +108,8 @@ def test_handle_edit_discard(mock_run, mock_prompt, tmp_path):
     assert test_file.read_text() == "original content"
 
 
-@patch("eidolon.core.Prompt.ask")
-@patch("eidolon.core.subprocess.run")
+@patch("subaru.core.Prompt.ask")
+@patch("subaru.core.subprocess.run")
 def test_handle_edit_conflict(mock_run, mock_prompt, tmp_path):
     test_file = tmp_path / "test.txt"
     test_file.write_text("original content")

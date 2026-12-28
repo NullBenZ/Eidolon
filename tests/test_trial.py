@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-from eidolon import storage, trial
-from eidolon.tui.session import Draft, analyze
+from subaru import storage, trial
+from subaru.tui.session import Draft, analyze
 
 OLD = b"general:gaps_in=3\n"
 NEW = b"general:gaps_in=5\n"
@@ -144,7 +144,7 @@ def test_untrusted_compositor(target, monkeypatch):
 
 
 def test_multi_file_trial(target):
-    from eidolon.workspace import Workspace
+    from subaru.workspace import Workspace
 
     style = target.with_name("style.conf")
     style.write_bytes(b"decoration:rounding=2\n")
@@ -180,7 +180,7 @@ def test_cli_explicit_keep_and_blank(target):
     cmd = [
         sys.executable,
         "-m",
-        "eidolon.cli",
+        "subaru.cli",
         "try",
         str(target),
         "--editor",
@@ -260,7 +260,7 @@ def test_controller_disconnect_before_apply(target, monkeypatch):
 
 
 def test_cli_status_rollback_and_history(target, capsys):
-    from eidolon.cli import main
+    from subaru.cli import main
 
     tx = begin(target)
     assert main(["status"]) == 0
@@ -298,7 +298,7 @@ def test_confirm_rechecks_staged_permissions_and_backup(target, damage):
 
 
 def test_interrupted_write_recover_through_cli(target, monkeypatch):
-    from eidolon.cli import main
+    from subaru.cli import main
 
     sync = storage._sync
 
@@ -311,7 +311,7 @@ def test_interrupted_write_recover_through_cli(target, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         storage.replace_many({target: (OLD, NEW)}, lambda: None)
     assert target.read_bytes() == NEW
-    assert trial.recover("status") == ["Interrupted save · use eidolon recover"]
+    assert trial.recover("status") == ["Interrupted save · use subaru recover"]
     assert not trial.recover("startup")
     assert main(["recover"]) == 0
     assert target.read_bytes() == OLD and not storage.journal().exists()
@@ -393,7 +393,7 @@ def test_reject_incomplete_transaction_metadata(target):
 
 
 def test_literal_lua_trial_policy(target):
-    from eidolon.visual import assignment
+    from subaru.visual import assignment
 
     lua = target.with_suffix(".lua")
     text = assignment("general.gaps_in", "4")

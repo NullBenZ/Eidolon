@@ -8,9 +8,9 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from eidolon import gpu, native, nested, paths
-from eidolon.adapters.hyprland.geometry import screen
-from eidolon.cli import main
+from subaru import gpu, native, nested, paths
+from subaru.adapters.hyprland.geometry import screen
+from subaru.cli import main
 
 
 def test_select_by_session_and_access(monkeypatch):
@@ -120,11 +120,11 @@ def test_xdg_cleanup_respects_ownership(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    assert paths.sessions().parent == tmp_path / "eidolon"
-    assert paths.cache("builds") == tmp_path / "cache/eidolon/builds"
+    assert paths.sessions().parent == tmp_path / "subaru"
+    assert paths.cache("builds") == tmp_path / "cache/subaru/builds"
     assert paths.config_home() == tmp_path / "config"
     root = paths.native_dir()
-    assert root == tmp_path / "data/eidolon/native"
+    assert root == tmp_path / "data/subaru/native"
     owned = root / ("build-" + "0" * 32)
     owned.mkdir(parents=True)
     (owned / "host").write_text("owned")
@@ -143,7 +143,7 @@ def test_xdg_cleanup_respects_ownership(tmp_path, monkeypatch):
 
 
 def test_probe_failure_machine_readable(monkeypatch, capsys):
-    from eidolon import capabilities
+    from subaru import capabilities
 
     monkeypatch.setattr(capabilities, "inventory", lambda _: {"Preview": {}})
     monkeypatch.setattr(gpu, "discover", lambda _: [])
@@ -162,8 +162,8 @@ def test_unsaved_images_removed(tmp_path, monkeypatch):
 
 
 def test_host_inventory_and_probe_are_independent(monkeypatch, tmp_path, capsys):
-    from eidolon import capabilities
-    from eidolon.tui import session
+    from subaru import capabilities
+    from subaru.tui import session
 
     monkeypatch.delenv("HYPRLAND_INSTANCE_SIGNATURE", raising=False)
     monkeypatch.setattr(nested, "missing", lambda: None)

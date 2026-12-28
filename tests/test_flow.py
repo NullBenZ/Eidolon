@@ -3,11 +3,11 @@ from unittest.mock import patch
 
 import pytest
 
-from eidolon.core import handle_edit, handle_undo
+from subaru.core import handle_edit, handle_undo
 
 
-@patch("eidolon.core.subprocess.run")
-@patch("eidolon.core.Prompt.ask")
+@patch("subaru.core.subprocess.run")
+@patch("subaru.core.Prompt.ask")
 def test_apply_twice_undo_twice(mock_ask, mock_run, tmp_path):
     # Setup
     test_file = tmp_path / "config.txt"
@@ -61,7 +61,7 @@ def test_apply_twice_undo_twice(mock_ask, mock_run, tmp_path):
     assert test_file.read_text() == "v1"
 
 
-@patch("eidolon.core.Prompt.ask")
+@patch("subaru.core.Prompt.ask")
 def test_empty_input_handled(mock_ask, tmp_path):
     # This just verifies that if rich somehow passed an empty string, our loop handles it,
     # though rich's choices normally block it. We test the normalize logic.
@@ -72,7 +72,7 @@ def test_empty_input_handled(mock_ask, tmp_path):
     test_file.write_text("v1")
     
     # This test just ensures 'd' is mapped to 'discard' and it successfully discards.
-    with patch("eidolon.core.subprocess.run") as mock_run:
+    with patch("subaru.core.subprocess.run") as mock_run:
         def fake_editor(cmd, **kwargs):
             if cmd[0] == "hyprctl":
                 import subprocess

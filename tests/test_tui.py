@@ -11,12 +11,12 @@ from unittest.mock import Mock
 import pytest
 from textual import events
 
-from eidolon import ai, cli, nested, storage
-from eidolon.adapters.hyprland import machine
-from eidolon.settings import Settings, load_settings
-from eidolon.tui import preferences, session
-from eidolon.tui.app import Eidolon
-from eidolon.tui.commands import COMMANDS, fuzzy
+from subaru import ai, cli, nested, storage
+from subaru.adapters.hyprland import machine
+from subaru.settings import Settings, load_settings
+from subaru.tui import preferences, session
+from subaru.tui.app import Subaru
+from subaru.tui.commands import COMMANDS, fuzzy
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +48,7 @@ def root(tmp_path):
 
 def run(body, root=None, settings=None, size=(80, 24)):
     async def scenario():
-        app = Eidolon(settings or Settings(), root)
+        app = Subaru(settings or Settings(), root)
         async with app.run_test(size=size) as pilot:
             await settle(app, pilot)
             await body(app, pilot)
@@ -77,9 +77,9 @@ def test_tty_gate(monkeypatch, capsys):
     assert "usage:" in capsys.readouterr().out
     assert cli.main(["tui"]) == 2
     monkeypatch.setattr(cli, "compatible", lambda: True)
-    monkeypatch.setitem(sys.modules, "eidolon.tui.app", None)
+    monkeypatch.setitem(sys.modules, "subaru.tui.app", None)
     assert cli.main([]) == 1
-    assert "eidolon[tui]" in capsys.readouterr().out
+    assert "subaru-hyprland[tui]" in capsys.readouterr().out
 
 
 def test_missing_environment():
@@ -202,7 +202,7 @@ def test_editor_draft_and_conflict(root, monkeypatch):
 
 def test_editor_failure(root):
     with pytest.raises(FileNotFoundError):
-        session.editor_bytes("eidolon-no-editor-here", root, 1, root.read_bytes())
+        session.editor_bytes("subaru-no-editor-here", root, 1, root.read_bytes())
     assert b"5" in root.read_bytes()
 
 
@@ -253,7 +253,7 @@ def test_fingerprint_invalidates(root):
 
 @pytest.mark.parametrize("theme", ["native", "light", "mono", "tokyo-night"])
 def test_settings_preserve_comments(tmp_path, theme):
-    file = tmp_path / "eidolon/config.toml"
+    file = tmp_path / "subaru/config.toml"
     file.parent.mkdir()
     file.write_text('[ai]\napi_key_env = "MY_KEY" # comment\n')
     settings = preferences.save(load_settings(), "ui.theme", theme)
@@ -273,7 +273,7 @@ def test_ai_safety(root, monkeypatch):
     settings.enabled = True
     settings.provider = "ollama"
     settings.model = "mock"
-    monkeypatch.setenv("EIDOLON_API_KEY", "sensitive-value")
+    monkeypatch.setenv("SUBARU_API_KEY", "sensitive-value")
 
     def request(self, system, prompt):
         assert "sensitive-value" not in prompt and "exec-once" not in prompt
@@ -416,11 +416,14 @@ def test_ui_cancels_ai_result(root, monkeypatch):
     [
         (["SIMULATED"], None),
         (["COMPOSITOR RENDERED · PARTIAL"], "native host · rendered this session"),
-        (["Nested unavailable · test", "SIMULATED"], "last preview · simulation fallback"),
+        (
+            ["Nested unavailable · test", "SIMULATED"],
+            "last preview · simulation fallback",
+        ),
     ],
 )
 def test_suspended_preview_cleanup(root, monkeypatch, notes, status):
-    from eidolon import viewer
+    from subaru import viewer
 
     cleared = []
     monkeypatch.setattr(viewer, "kitty", lambda: True)
@@ -429,9 +432,7 @@ def test_suspended_preview_cleanup(root, monkeypatch, notes, status):
     monkeypatch.setattr(
         "builtins.input", lambda _: (_ for _ in ()).throw(KeyboardInterrupt())
     )
-    monkeypatch.setattr(
-        session, "render", lambda *_: (root.with_suffix(".png"), notes)
-    )
+    monkeypatch.setattr(session, "render", lambda *_: (root.with_suffix(".png"), notes))
 
     async def scenario(a, p):
         monkeypatch.setattr(a, "suspend", contextlib.nullcontext)
@@ -492,7 +493,7 @@ def test_backup_records_after_restore(root):
 
 
 def test_live_editor_and_controls(root):
-    from eidolon.tui.editor import Editor
+    from subaru.tui.editor import Editor
 
     async def scenario(a, p):
         await send(a, p, "/watch")
@@ -616,3 +617,111 @@ def test_try_draft_and_rollback(tmp_path, file_trial):
         assert not a.trial_tx and target.read_text() == "general:gaps_in=3\n"
 
     run(scenario, target)
+
+
+def test_shared_origin_browser_and_navigation(root):
+    root.write_text("$g = 5\ngeneral:gaps_in=$g\ngeneral:gaps_out=$g\n")
+
+    async def scenario(a, p):
+        await send(a, p, "/options")
+        a.fill("gaps_out")
+        await p.pause()
+        await p.press("enter", "end", "enter")
+        assert "3 affected" in a.active().title
+        await p.press("end", "enter")
+        assert a.prompt and a.input.text == "5"
+        await send(a, p, "12")
+        assert (
+            a.live.work.modified and a.analysis.cfg.effective["general.gaps_in"] == "12"
+        )
+        assert a.active().kind == "review"
+        await p.resize_terminal(60, 20)
+        assert a.focused is a.input and a.live.work.modified
+        await send(a, p, "/diff")
+        assert any("+$g = 12" in line for line in a.reader)
+
+    settings = Settings()
+    settings.preview.enabled = False
+    run(scenario, root, settings, size=(120, 36))
+    assert root.read_text().startswith("$g = 5")
+
+
+def test_alias_and_terminal_background(root):
+    async def scenario(a, p):
+        assert a.screen.styles.background.ansi == -1
+        await send(a, p, "/diagnostics")
+        assert a.active().kind == "diagnostics"
+        await p.press("escape", "slash", "c", "h", "k", "tab")
+        assert a.input.text == "/check "
+        await send(a, p, "/workspace")
+        assert a.live and a.active().kind == "live"
+        await send(a, p, "change outer gaps to 20")
+        assert a.analysis.cfg.effective["general.gaps_out"] == "20"
+
+    settings = Settings()
+    settings.preview.enabled = False
+    run(scenario, root, settings, size=(100, 30))
+
+
+def test_keyboard_timeline_review_restore(root):
+    from subaru import checkpoints
+    from subaru.workspace import Workspace
+
+    w = Workspace(root, root)
+    with w.temp:
+        w.adjust("general.gaps_out", "20", 0)
+        w.commit(w.revision)
+
+    async def scenario(a, p):
+        await send(a, p, "/checkpoints")
+        assert a.active().kind == "checkpoints" and "#001" in a.menu.content.plain
+        await p.press("enter")
+        await settle(a, p)
+        assert a.active().kind == "checkpoint"
+        await p.press("end", "up", "enter", "enter")
+        assert "1 of 1" in a.active().title
+        await p.resize_terminal(60, 20)
+        await p.press("down", "enter")
+        await settle(a, p)
+        assert a.active().kind == "review" and "20" in root.read_text()
+        await send(a, p, "/apply")
+        await p.press("down", "enter")
+        await send(a, p, "APPLY")
+        assert "out = 5" in root.read_text()
+        assert checkpoints.history()[0]["kind"] == "restore"
+
+    settings = Settings()
+    settings.preview.enabled = False
+    run(scenario, root, settings, size=(120, 36))
+
+
+def test_theme_preview_cancel(root, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    async def scenario(a, p):
+        await send(a, p, "/theme")
+        await p.press("down", "down")
+        assert a.theme == "textual-light" and load_settings().ui.theme == "subaru"
+        await p.press("escape")
+        assert a.theme == "textual-dark" and load_settings().ui.theme == "subaru"
+
+    run(scenario, root, size=(120, 36))
+
+
+def test_kitty_placements_are_bounded_and_scoped():
+    from subaru.tui.graphics import Placements
+
+    out = Mock()
+    owned = Placements()
+    frames = [(10, 5, 30, 12, b"x" * 9000), (44, 5, 30, 12, b"frame")]
+    owned.update(out, frames)
+    first = out.write.call_args.args[0]
+    assert first.count("a=T") == 2 and first.count("m=1;") == 2
+    assert "\033[6;11H" in first and "\033[6;45H" in first
+    owned.update(out, frames)
+    assert out.write.call_count == 1
+    owned.update(out, frames[:1])
+    assert out.write.call_args.args[0] == f"\033_Ga=d,d=I,i={owned.ids[1]},q=2\033\\"
+    owned.update(out)
+    assert out.write.call_args.args[0] == f"\033_Ga=d,d=I,i={owned.ids[0]},q=2\033\\"
+    assert not owned.visible

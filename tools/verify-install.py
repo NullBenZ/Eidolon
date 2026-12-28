@@ -29,8 +29,8 @@ def verify(folder, native, bundle):
         "HYPRLAND_INSTANCE_SIGNATURE",
     ):
         env.pop(k, None)
-    exe = folder / ".local/bin/eidolon"
-    sentinel = folder / "data/eidolon/native/unrelated"
+    exe = folder / ".local/bin/subaru"
+    sentinel = folder / "data/subaru/native/unrelated"
     sentinel.parent.mkdir(parents=True)
     sentinel.write_text("keep")
     cfg = folder / "sample.conf"
@@ -81,7 +81,7 @@ def verify(folder, native, bundle):
             assert probe["Preview"]["Nested"].startswith("COMPOSITOR RENDERED")
         if attempt == 0:
             # Remove the old environment before the next installation.
-            shutil.rmtree(folder / "data/eidolon/venv")
+            shutil.rmtree(folder / "data/subaru/venv")
     if native:
         run(exe, "setup", "native", "--clean")
         run(exe, "setup", "native", "--clean")
@@ -102,7 +102,7 @@ if __name__ == "__main__":
         help="Enable native checks and download the pinned Arch dependencies",
     )
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="eidolon-install-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="subaru-install-") as tmp:
         try:
             verify(Path(tmp), args.native or args.arch_bundle, args.arch_bundle)
         except subprocess.CalledProcessError as exc:

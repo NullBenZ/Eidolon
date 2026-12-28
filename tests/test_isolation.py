@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from eidolon import _sandbox, nested, preview, viewer, visual
-from eidolon.adapters.hyprland import parse_config
-from eidolon.adapters.hyprland.geometry import screen
-from eidolon.settings import Preview
+from subaru import _sandbox, nested, preview, viewer, visual
+from subaru.adapters.hyprland import parse_config
+from subaru.adapters.hyprland.geometry import screen
+from subaru.settings import Preview
 
 SAMPLE = screen("A", "960x600", "0x0", "1")
 

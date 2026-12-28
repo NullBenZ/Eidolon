@@ -9,10 +9,10 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from eidolon import storage
-from eidolon.live import Live
-from eidolon.settings import Preview
-from eidolon.workspace import Workspace
+from subaru import storage
+from subaru.live import Live
+from subaru.settings import Preview
+from subaru.workspace import Workspace
 
 
 def verify(folder, repeat, window):
@@ -119,5 +119,5 @@ if __name__ == "__main__":
     parser.add_argument("--repeat", type=int, default=10)
     parser.add_argument("--window", action="store_true")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="eidolon-live-test-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="subaru-live-test-") as tmp:
         verify(Path(tmp), args.repeat, args.window)

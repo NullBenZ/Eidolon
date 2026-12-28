@@ -1,4 +1,4 @@
-from eidolon.diff import compute_diff
+from subaru.diff import compute_diff
 
 
 def test_compute_diff():

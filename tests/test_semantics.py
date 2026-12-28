@@ -5,18 +5,18 @@ from pathlib import Path
 
 import pytest
 
-from eidolon import language, preview, storage, trial
-from eidolon.adapters.hyprland import (
+from subaru import language, preview, storage, trial
+from subaru.adapters.hyprland import (
     Mode,
     MonitorInfo,
     machine,
     parse_config,
     run_checks,
 )
-from eidolon.adapters.hyprland.loader import load_config, snapshot
-from eidolon.analysis import analyze, describe
-from eidolon.coverage import compare_live
-from eidolon.workspace import Workspace
+from subaru.adapters.hyprland.loader import load_config, snapshot
+from subaru.analysis import analyze, describe
+from subaru.coverage import compare_live
+from subaru.workspace import Workspace
 
 
 def fixture(folder, source, suffix="lua"):
@@ -285,9 +285,9 @@ def test_journal_refuses_duplicate_targets(tmp_path):
 def test_structured_lua_proposals_stay_local(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from eidolon import ai
-    from eidolon.proposals import draft_content
-    from eidolon.tui.session import suggest
+    from subaru import ai
+    from subaru.proposals import draft_content
+    from subaru.tui.session import suggest
 
     root = fixture(tmp_path, "hl.config({general={gaps_in=3}}) -- keep\r\n")
     a = analyze(root)
@@ -315,11 +315,11 @@ def test_structured_lua_proposals_stay_local(tmp_path, monkeypatch):
 def test_command_evidence_without_execution(tmp_path):
     script = tmp_path / "with space"
     marker = tmp_path / "never"
-    script.write_text(f"#!/no/such/eidolon-interpreter\ntouch {marker}")
+    script.write_text(f"#!/no/such/subaru-interpreter\ntouch {marker}")
     script.chmod(0o700)
     p = fixture(
         tmp_path,
-        f'exec="{script}"\nexec=unavailable_eidolon || sh\nexec=command -v unknown\nexec=flatpak run example.app',
+        f'exec="{script}"\nexec=unavailable_subaru || sh\nexec=command -v unknown\nexec=flatpak run example.app',
         "conf",
     )
     a = analyze(p)
@@ -373,7 +373,7 @@ for k,v in pairs({A=hl.dsp.no_op(),B=hl.dsp.exit()}) do hl.bind(k,v) end
 
 
 def test_controlled_rule_serialization_and_omissions(tmp_path):
-    from eidolon import visual
+    from subaru import visual
 
     before = analyze(
         fixture(tmp_path, 'hl.window_rule{match={title="Files"},rounding=4}')
@@ -399,7 +399,7 @@ hl.window_rule{match={title="Terminal"},border_size=3,float=true}
 
 
 def test_unknown_local_keys_are_environment_evidence(tmp_path, monkeypatch):
-    from eidolon.adapters.hyprland import dispatch
+    from subaru.adapters.hyprland import dispatch
 
     monkeypatch.setattr(dispatch, "key_issue", lambda key: "Unknown XKB key symbol")
     cfg = analyze(
@@ -451,7 +451,7 @@ hl.config{general={gaps_in={2,gap()},gaps_out={(gap()),nothing()},border_size=st
 
 
 def test_preview_size_and_optional_monitor_choices(tmp_path):
-    from eidolon.analysis import Analysis
+    from subaru.analysis import Analysis
 
     cfg = analyze(
         fixture(
@@ -475,7 +475,7 @@ monitor=D,800x600,0x0,1
 
 
 def test_dispatcher_boundaries_and_unverified_selectors():
-    from eidolon.adapters.hyprland import dispatch
+    from subaru.adapters.hyprland import dispatch
 
     # New metadata must have a deliberate validation path.
     assert dispatch.dispatchers() == (
@@ -530,7 +530,7 @@ def test_dispatcher_boundaries_and_unverified_selectors():
 
 
 def test_runtime_normalization_keeps_noncomparable_evidence(tmp_path):
-    from eidolon.adapters.hyprland import runtime
+    from subaru.adapters.hyprland import runtime
 
     a = analyze(
         fixture(
@@ -575,7 +575,7 @@ hl.config{general={gaps_in={1,2,3}, border_size=5, col={active_border="rgb(abcde
 
 
 def test_static_rule_limits_and_complex_effects():
-    from eidolon.adapters.hyprland.rules import action, pattern_issue
+    from subaru.adapters.hyprland.rules import action, pattern_issue
 
     for pattern in (r"^File(s)?$", r"[0-9]+", r"editor\.desktop"):
         assert pattern_issue(pattern) == ""
@@ -598,7 +598,7 @@ def test_static_rule_limits_and_complex_effects():
 
 
 def test_version_evidence_and_cross_version_option_guard(tmp_path):
-    from eidolon.adapters.hyprland import schema
+    from subaru.adapters.hyprland import schema
 
     cfg = load_config(fixture(tmp_path, "general:gaps_in=3", "conf"))
     old = set(schema.bundled(True)["types"])
@@ -617,7 +617,7 @@ def test_version_evidence_and_cross_version_option_guard(tmp_path):
 
 
 def test_still_capabilities_match_renderer_inputs():
-    from eidolon import visual
+    from subaru import visual
 
     cfg = parse_config(
         "general:layout=master\nmaster:orientation=top\n"

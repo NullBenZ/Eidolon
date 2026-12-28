@@ -4,22 +4,22 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from eidolon.adapters.hyprland import (
+from subaru.adapters.hyprland import (
     Mode,
     MonitorInfo,
     machine,
     parse_config,
     run_checks,
 )
-from eidolon.adapters.hyprland.comparator import (
+from subaru.adapters.hyprland.comparator import (
     compact,
     compare_configs,
     introduced,
     safety_changes,
 )
-from eidolon.adapters.hyprland.loader import load_config
-from eidolon.cli import main
-from eidolon.report import _parse_monitor_state, render_effect_view
+from subaru.adapters.hyprland.loader import load_config
+from subaru.cli import main
+from subaru.report import _parse_monitor_state, render_effect_view
 
 GRAPH = Path(__file__).parent / "fixtures/graph"
 
@@ -119,7 +119,7 @@ def test_submaps_and_quotes():
         "bind=,T,workspace,0",
         "bezier=x,a,b,c,d",
         "animation=fade,1,5,absent",
-        "exec-once=FOO=bar eidolon_nonexistent_test",
+        "exec-once=FOO=bar subaru_nonexistent_test",
     ],
 )
 def test_invalid_setting(line):

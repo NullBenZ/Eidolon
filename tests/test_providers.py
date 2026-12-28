@@ -1,12 +1,12 @@
 import httpx
 import pytest
 
-from eidolon.adapters.hyprland import parse_config
-from eidolon.adapters.hyprland.comparator import compare_configs
-from eidolon.ai import changes_to_ai_items, get_provider
-from eidolon.cli import main
-from eidolon.proposals import _filter_suggested_lines
-from eidolon.settings import AI, load_settings
+from subaru.adapters.hyprland import parse_config
+from subaru.adapters.hyprland.comparator import compare_configs
+from subaru.ai import changes_to_ai_items, get_provider
+from subaru.cli import main
+from subaru.proposals import _filter_suggested_lines
+from subaru.settings import AI, load_settings
 
 MESSAGE = '{"lines":["general:gaps_out = 10"]}'
 CHAT = {"choices": [{"message": {"content": MESSAGE}}]}
@@ -40,7 +40,7 @@ def test_wire(kind, suffix, payload, monkeypatch):
         return httpx.Response(200, json=payload, request=request)
 
     monkeypatch.setattr(httpx.Client, "send", post)
-    monkeypatch.setenv("EIDOLON_API_KEY", "secret-abc")
+    monkeypatch.setenv("SUBARU_API_KEY", "secret-abc")
     provider = get_provider(
         AI(model="model", provider=kind, base_url="https://example.org")
     )
@@ -59,7 +59,7 @@ def test_failure(status, monkeypatch):
         return httpx.Response(status, text="secret", request=request)
 
     monkeypatch.setattr(httpx.Client, "send", post)
-    monkeypatch.delenv("EIDOLON_API_KEY", raising=False)
+    monkeypatch.delenv("SUBARU_API_KEY", raising=False)
     p = get_provider(AI(provider="ollama", model="example"))
     ok, reason = p.test_connection()
     assert not ok and "secret" not in reason
@@ -74,8 +74,8 @@ def test_no_sensitive_context():
 
 def test_xdg(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    (tmp_path / "eidolon").mkdir()
-    (tmp_path / "eidolon/config.toml").write_text(
+    (tmp_path / "subaru").mkdir()
+    (tmp_path / "subaru/config.toml").write_text(
         '[ai]\nprovider="ollama"\nmodel="foo"\nenabled=true\n[editor]\ncommand="code --wait"'
     )
     assert load_settings(model="override").ai.model == "override"

@@ -1,11 +1,11 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from eidolon.adapters.hyprland.checks import run_checks
-from eidolon.adapters.hyprland.comparator import compare_configs
-from eidolon.adapters.hyprland.monitor_parser import parse_hyprctl_monitors
-from eidolon.adapters.hyprland.parser import parse_config
-from eidolon.models import Label
+from subaru.adapters.hyprland.checks import run_checks
+from subaru.adapters.hyprland.comparator import compare_configs
+from subaru.adapters.hyprland.monitor_parser import parse_hyprctl_monitors
+from subaru.adapters.hyprland.parser import parse_config
+from subaru.models import Label
 
 
 def test_monitor_check_fails_correctly(tmp_path):

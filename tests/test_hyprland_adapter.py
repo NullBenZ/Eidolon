@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from eidolon.adapters.hyprland import parse_config, parse_hyprctl_monitors, run_checks
+from subaru.adapters.hyprland import parse_config, parse_hyprctl_monitors, run_checks
 
 
 def test_parse_hyprctl_monitors(tmp_path):

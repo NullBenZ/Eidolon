@@ -6,11 +6,11 @@ import sys
 
 import pytest
 
-from eidolon import language, storage
-from eidolon.adapters.hyprland import parse_config, schema
-from eidolon.analysis import analyze
-from eidolon.settings import Settings, load_settings
-from eidolon.workspace import Workspace
+from subaru import language, storage
+from subaru.adapters.hyprland import parse_config, schema
+from subaru.analysis import analyze
+from subaru.settings import Settings, load_settings
+from subaru.workspace import Workspace
 
 
 def test_replaced_stub_with_same_timestamp(tmp_path, monkeypatch):
@@ -38,10 +38,10 @@ def test_offline_analysis_never_launches_hyprctl(tmp_path, monkeypatch):
 def test_interactive_imports_do_not_construct_providers():
     code = """
 import sys
-from eidolon.tui.app import Eidolon
-from eidolon.settings import Settings
+from subaru.tui.app import Subaru
+from subaru.settings import Settings
 Settings()
-assert not {'eidolon.ai', 'pydantic', 'httpx', 'tomlkit', 'pygls', 'PIL'} & sys.modules.keys()
+assert not {'subaru.ai', 'pydantic', 'httpx', 'tomlkit', 'pygls', 'PIL'} & sys.modules.keys()
 """
     subprocess.run([sys.executable, "-c", code], check=True)
 
@@ -63,10 +63,10 @@ assert not {'eidolon.ai', 'pydantic', 'httpx', 'tomlkit', 'pygls', 'PIL'} & sys.
 )
 def test_invalid_settings_are_rejected(tmp_path, monkeypatch, text):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    path = tmp_path / "eidolon/config.toml"
+    path = tmp_path / "subaru/config.toml"
     path.parent.mkdir()
     path.write_text(text)
-    with pytest.raises(ValueError, match="Invalid Eidolon settings"):
+    with pytest.raises(ValueError, match="Invalid Subaru settings"):
         load_settings()
     assert path.read_text() == text
 
@@ -137,15 +137,15 @@ def test_staged_chmod_is_a_conflict(tmp_path):
     path.chmod(0o600)
 
     def interfere():
-        next(tmp_path.glob(".eidolon-*")).chmod(0o644)
+        next(tmp_path.glob(".subaru-*")).chmod(0o644)
 
     with pytest.raises(ValueError, match="Staged file"):
         storage.replace(path, b"new", b"old", interfere)
-    assert path.read_bytes() == b"old" and not list(tmp_path.glob(".eidolon-*"))
+    assert path.read_bytes() == b"old" and not list(tmp_path.glob(".subaru-*"))
 
 
 def test_preview_close_does_not_touch_reused_descriptors(tmp_path):
-    from eidolon.live import Live
+    from subaru.live import Live
 
     root = tmp_path / "hyprland.conf"
     root.write_text("general:gaps_in=3")

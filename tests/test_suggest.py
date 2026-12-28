@@ -1,10 +1,10 @@
-"""Tests for the 'eidolon suggest' command."""
+"""Tests for the 'subaru suggest' command."""
 
 import json
 from unittest.mock import MagicMock, patch
 
-from eidolon.ai import GemmaProvider
-from eidolon.core import (
+from subaru.ai import GemmaProvider
+from subaru.core import (
     _apply_suggestion_to_content,
     _filter_suggested_lines,
     handle_suggest,
@@ -147,8 +147,8 @@ def _make_mock_provider(reply_json):
     return mock_provider
 
 
-@patch("eidolon.core.subprocess.run", side_effect=_fake_subprocess_run)
-@patch("eidolon.core.Prompt.ask", return_value="apply")
+@patch("subaru.core.subprocess.run", side_effect=_fake_subprocess_run)
+@patch("subaru.core.Prompt.ask", return_value="apply")
 def test_suggest_valid(mock_ask, mock_run, tmp_path):
     """Valid AI suggestion replaces an existing monitor line."""
     test_file = tmp_path / "hyprland.conf"
@@ -159,7 +159,7 @@ def test_suggest_valid(mock_ask, mock_run, tmp_path):
         "explanation": "Changed to 1440p at 144Hz with 1.5x scale."
     })
 
-    with patch("eidolon.ai.GemmaProvider") as MockCls:
+    with patch("subaru.ai.GemmaProvider") as MockCls:
         MockCls.return_value = _make_mock_provider(reply_json)
         handle_suggest(str(test_file), "set my monitor to 2560x1440 144hz")
 
@@ -168,8 +168,8 @@ def test_suggest_valid(mock_ask, mock_run, tmp_path):
     assert "1920x1080@60" not in content  # replaced, not duplicated
 
 
-@patch("eidolon.core.subprocess.run", side_effect=_fake_subprocess_run)
-@patch("eidolon.core.Prompt.ask", return_value="d")
+@patch("subaru.core.subprocess.run", side_effect=_fake_subprocess_run)
+@patch("subaru.core.Prompt.ask", return_value="d")
 def test_suggest_discard(mock_ask, mock_run, tmp_path):
     """Discarding keeps the original file unchanged."""
     test_file = tmp_path / "hyprland.conf"
@@ -180,20 +180,20 @@ def test_suggest_discard(mock_ask, mock_run, tmp_path):
         "explanation": "Changed."
     })
 
-    with patch("eidolon.ai.GemmaProvider") as MockCls:
+    with patch("subaru.ai.GemmaProvider") as MockCls:
         MockCls.return_value = _make_mock_provider(reply_json)
         handle_suggest(str(test_file), "set my monitor to 2560x1440 144hz")
 
     assert test_file.read_text() == HYPR_CONFIG
 
 
-@patch("eidolon.core.subprocess.run", side_effect=_fake_subprocess_run)
+@patch("subaru.core.subprocess.run", side_effect=_fake_subprocess_run)
 def test_suggest_malformed_json(mock_run, tmp_path, capsys):
     """Malformed JSON from AI prints error and changes nothing."""
     test_file = tmp_path / "hyprland.conf"
     test_file.write_text(HYPR_CONFIG)
 
-    with patch("eidolon.ai.GemmaProvider") as MockCls:
+    with patch("subaru.ai.GemmaProvider") as MockCls:
         mock_prov = MagicMock(spec=GemmaProvider)
         mock_prov.is_configured = True
         mock_prov.suggest.return_value = (None, "AI returned malformed JSON: ...")
@@ -205,13 +205,13 @@ def test_suggest_malformed_json(mock_run, tmp_path, capsys):
     assert "AI failed" in captured.out
 
 
-@patch("eidolon.core.subprocess.run", side_effect=_fake_subprocess_run)
+@patch("subaru.core.subprocess.run", side_effect=_fake_subprocess_run)
 def test_suggest_ai_failure(mock_run, tmp_path, capsys):
     """AI timeout/failure prints error and changes nothing."""
     test_file = tmp_path / "hyprland.conf"
     test_file.write_text(HYPR_CONFIG)
 
-    with patch("eidolon.ai.GemmaProvider") as MockCls:
+    with patch("subaru.ai.GemmaProvider") as MockCls:
         MockCls.return_value = _make_mock_provider(None)  # None = failure
         handle_suggest(str(test_file), "set my monitor resolution to 4k")
 
@@ -232,7 +232,7 @@ def test_suggest_out_of_scope(tmp_path, capsys):
     assert "Not supported yet" in captured.out
 
 
-@patch("eidolon.core.subprocess.run", side_effect=_fake_subprocess_run)
+@patch("subaru.core.subprocess.run", side_effect=_fake_subprocess_run)
 def test_suggest_rejected_by_safety_filter(mock_run, tmp_path, capsys):
     """A suggested line that fails the safety filter is rejected."""
     test_file = tmp_path / "hyprland.conf"
@@ -243,7 +243,7 @@ def test_suggest_rejected_by_safety_filter(mock_run, tmp_path, capsys):
         "explanation": "Totally safe trust me."
     })
 
-    with patch("eidolon.ai.GemmaProvider") as MockCls:
+    with patch("subaru.ai.GemmaProvider") as MockCls:
         MockCls.return_value = _make_mock_provider(reply_json)
         handle_suggest(str(test_file), "set my monitor to something")
 

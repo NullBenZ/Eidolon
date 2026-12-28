@@ -3,10 +3,10 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops
 
-from eidolon.adapters.hyprland import parse_config
-from eidolon.cli import main
-from eidolon.preview import render
-from eidolon.scene import wallpaper
+from subaru.adapters.hyprland import parse_config
+from subaru.cli import main
+from subaru.preview import render
+from subaru.scene import wallpaper
 
 
 def test_compare(tmp_path, capsys):

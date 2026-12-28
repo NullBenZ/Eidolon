@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from eidolon import core, storage
-from eidolon.ai import SuggestionReply
-from eidolon.cli import main
+from subaru import core, storage
+from subaru.ai import SuggestionReply
+from subaru.cli import main
 
 
 def test_symlink_history(tmp_path):
@@ -50,7 +50,7 @@ def test_permissions_and_links(tmp_path):
         storage.check_writable(p)
 
 
-@pytest.mark.parametrize("editor", ["false", "eidolon-no-such-editor"])
+@pytest.mark.parametrize("editor", ["false", "subaru-no-such-editor"])
 def test_failure(editor, tmp_path):
     p = tmp_path / "a"
     p.write_text("original")
@@ -129,5 +129,5 @@ def test_backup_sync_failure(monkeypatch,tmp_path):
 def test_enter_never_approves(tmp_path):
     p=tmp_path/"config"
     p.write_text("original")
-    result=subprocess.run([sys.executable,"-m","eidolon.cli","edit",str(p),"--no-ai","--editor","sed -i s/original/change/"],input="\n",capture_output=True,text=True,check=False)
+    result=subprocess.run([sys.executable,"-m","subaru.cli","edit",str(p),"--no-ai","--editor","sed -i s/original/change/"],input="\n",capture_output=True,text=True,check=False)
     assert result.returncode==130 and p.read_text()=="original"

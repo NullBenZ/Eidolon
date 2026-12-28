@@ -1,5 +1,5 @@
-from eidolon.adapters.hyprland.checks import executable
-from eidolon.tui.session import analyze
+from subaru.adapters.hyprland.checks import executable
+from subaru.tui.session import analyze
 
 
 def test_registration_evidence(tmp_path):
@@ -31,8 +31,8 @@ def test_dispatcher_checks(tmp_path):
 def test_layout_and_recording_limits(monkeypatch, tmp_path):
     import pytest
 
-    from eidolon import nested, preview, visual
-    from eidolon.adapters.hyprland import parse_config
+    from subaru import nested, preview, visual
+    from subaru.adapters.hyprland import parse_config
 
     monkeypatch.setattr(nested, "missing", lambda: "")
     cfg = parse_config(
@@ -54,9 +54,9 @@ def test_layout_and_recording_limits(monkeypatch, tmp_path):
 def test_seeded_malformed_input_and_identity(tmp_path):
     import random
 
-    from eidolon.adapters.hyprland import run_checks
-    from eidolon.adapters.hyprland.comparator import compare_configs
-    from eidolon.adapters.hyprland.loader import load_config
+    from subaru.adapters.hyprland import run_checks
+    from subaru.adapters.hyprland.comparator import compare_configs
+    from subaru.adapters.hyprland.loader import load_config
 
     rng = random.Random(114)
     for suffix in [".conf", ".lua"]:
@@ -70,7 +70,7 @@ def test_seeded_malformed_input_and_identity(tmp_path):
 
 
 def test_workspace_boundary_and_source_correction(tmp_path):
-    from eidolon import language
+    from subaru import language
 
     folder = tmp_path / "hypr"
     folder.mkdir()
@@ -116,7 +116,7 @@ for i=1,3 do factory(i)() end
 
 
 def test_unsaved_snapshot_releases_parser(tmp_path):
-    from eidolon.adapters.hyprland.loader import Loader
+    from subaru.adapters.hyprland.loader import Loader
 
     path = tmp_path / "hyprland.lua"
     loader = Loader(
@@ -133,8 +133,8 @@ def test_animation_rejects_invalid_timing(monkeypatch):
 
     import pytest
 
-    from eidolon import nested, preview
-    from eidolon.adapters.hyprland import parse_config
+    from subaru import nested, preview
+    from subaru.adapters.hyprland import parse_config
 
     cfg = parse_config("monitor=A,960x600,0x0,1")
     monkeypatch.setattr(nested, "missing", lambda: None)
@@ -155,8 +155,8 @@ def test_animation_rejects_invalid_timing(monkeypatch):
 def test_offline_schema_tracks_installed_stub(tmp_path, monkeypatch):
     import os
 
-    from eidolon.adapters.hyprland import schema
-    from eidolon.adapters.hyprland.models import HyprlandConfig
+    from subaru.adapters.hyprland import schema
+    from subaru.adapters.hyprland.models import HyprlandConfig
 
     stub = tmp_path / "hl.meta.lua"
     monkeypatch.setattr(schema, "stub", lambda: stub)

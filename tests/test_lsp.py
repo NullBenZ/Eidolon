@@ -63,7 +63,7 @@ class Client:
 @pytest.fixture
 def client(tmp_path):
     with subprocess.Popen(
-        [sys.executable, "-m", "eidolon.cli", "lsp", "--stdio"],
+        [sys.executable, "-m", "subaru.cli", "lsp", "--stdio"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         bufsize=0,
@@ -109,7 +109,7 @@ def test_stdio(client, tmp_path):
         },
     )
     explain = next(
-        action for action in actions if action.get("command") == "eidolon.explain"
+        action for action in actions if action.get("command") == "subaru.explain"
     )
     assert "rounding" in c.ask(
         "workspace/executeCommand",
@@ -148,12 +148,12 @@ def test_stdio(client, tmp_path):
     assert (
         c.ask(
             "workspace/executeCommand",
-            {"command": "eidolon.coverage", "arguments": [uri]},
+            {"command": "subaru.coverage", "arguments": [uri]},
         )["total"]
         == 1
     )
     result = c.ask(
-        "workspace/executeCommand", {"command": "eidolon.compare", "arguments": [uri]}
+        "workspace/executeCommand", {"command": "subaru.compare", "arguments": [uri]}
     )
     assert Path(result.removeprefix("file://")).read_bytes().startswith(b"\x89PNG")
     assert path.read_text() == "general:gaps_in=9"
@@ -202,7 +202,7 @@ def test_cross_file(client, tmp_path):
     assert c.ask("workspace/symbol", {"query": "gap"})
     c.send(
         "workspace/didChangeConfiguration",
-        {"settings": {"eidolon": {"severity": "error"}}},
+        {"settings": {"subaru": {"severity": "error"}}},
     )
     c.send(
         "textDocument/didOpen",
@@ -273,7 +273,7 @@ def test_unicode_cancel_and_close(client, tmp_path):
 
 def test_disconnect():
     p = subprocess.run(
-        [sys.executable, "-m", "eidolon.cli", "lsp"],
+        [sys.executable, "-m", "subaru.cli", "lsp"],
         input=b"",
         check=True,
         capture_output=True,
@@ -289,7 +289,7 @@ def test_position_units(encoding, units):
     from pygls.workspace import TextDocument
     from pygls.workspace.position_codec import PositionCodec
 
-    from eidolon.lsp import span
+    from subaru.lsp import span
 
     doc = TextDocument(
         "file:///test.conf", "xx\r\n🐧\tab", position_codec=PositionCodec(encoding)

@@ -1,6 +1,6 @@
 {
-  "name": "eidolon-local",
-  "displayName": "Eidolon",
+  "name": "subaru-local",
+  "displayName": "Subaru",
   "version": "0.1.0",
   "private": true,
   "engines": {"vscode": "^1.82.0"},
@@ -10,18 +10,18 @@
   "dependencies": {"vscode-languageclient": "9.0.1"},
   "contributes": {
     "configuration": {
-      "title": "Eidolon",
+      "title": "Subaru",
       "properties": {
-        "eidolon.executable": {"type":"string","default":"eidolon","scope":"machine"},
-        "eidolon.severity": {"type":"string","default":"warning","enum":["info","warning","error"]},
-        "eidolon.disabledCategories": {"type":"array","items":{"type":"string"},"default":[]}
+        "subaru.executable": {"type":"string","default":"subaru","scope":"machine"},
+        "subaru.severity": {"type":"string","default":"warning","enum":["info","warning","error"]},
+        "subaru.disabledCategories": {"type":"array","items":{"type":"string"},"default":[]}
       }
     },
     "commands": [
-      {"command":"eidolonLocal.preview","title":"Eidolon: Preview Current Configuration"},
-      {"command":"eidolonLocal.compare","title":"Eidolon: Compare With Saved Configuration"},
-      {"command":"eidolonLocal.coverage","title":"Eidolon: Show Configuration Coverage"},
-      {"command":"eidolonLocal.open","title":"Eidolon: Open Interactive Workspace"}
+      {"command":"subaruLocal.preview","title":"Subaru: Preview Current Configuration"},
+      {"command":"subaruLocal.compare","title":"Subaru: Compare With Saved Configuration"},
+      {"command":"subaruLocal.coverage","title":"Subaru: Show Configuration Coverage"},
+      {"command":"subaruLocal.open","title":"Subaru: Open Interactive Workspace"}
     ]
   }
 }

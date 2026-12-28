@@ -1,3 +1,3 @@
 #!/bin/sh
 set -eu
-exec eidolon setup native "$@"
+exec subaru setup native "$@"

@@ -38,7 +38,7 @@ def startup(name, args, samples=20):
             termios.tcsetwinsize(slave, (36, 110))
         start = time.monotonic()
         with subprocess.Popen(
-            [sys.executable, "-m", "eidolon.cli", *args],
+            [sys.executable, "-m", "subaru.cli", *args],
             stdin=slave if terminal else subprocess.DEVNULL,
             stdout=slave if terminal else subprocess.PIPE,
             stderr=slave if terminal else None,
@@ -80,9 +80,9 @@ def startup(name, args, samples=20):
 
 
 def analyze(name, path):
-    from eidolon.adapters.hyprland import schema
-    from eidolon.adapters.hyprland.loader import load_config
-    from eidolon.tui.session import Analysis
+    from subaru.adapters.hyprland import schema
+    from subaru.adapters.hyprland.loader import load_config
+    from subaru.tui.session import Analysis
 
     load, full = [], []
     for _ in range(21):

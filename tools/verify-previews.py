@@ -5,9 +5,9 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from eidolon.adapters.hyprland import parse_config
-from eidolon.preview import display, record_frames
-from eidolon.settings import Preview
+from subaru.adapters.hyprland import parse_config
+from subaru.preview import display, record_frames
+from subaru.settings import Preview
 
 CASES = [
     ("general:gaps_out", 5, 40),
@@ -86,7 +86,7 @@ def verify_outputs(folder):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="eidolon-examples-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="subaru-examples-") as tmp:
         verify(Path(tmp))
         verify_outputs(Path(tmp))
     print(f"{len(CASES)} genuine nested preview pairs, three outputs, crop and animation passed")

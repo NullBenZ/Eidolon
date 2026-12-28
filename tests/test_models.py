@@ -1,4 +1,4 @@
-from eidolon.models import Finding, Label, Report, Severity
+from subaru.models import Finding, Label, Report, Severity
 
 
 def test_finding_creation():

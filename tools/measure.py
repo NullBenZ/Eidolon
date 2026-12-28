@@ -10,8 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from eidolon.adapters.hyprland.loader import load_config
-from eidolon.analysis import analyze
+from subaru.adapters.hyprland.loader import load_config
+from subaru.analysis import analyze
 
 LUA = """hl.config({general={border_size=2}})
 hl.on("start",function() hl.exec_cmd("true") end)
@@ -36,7 +36,7 @@ def terminal():
         master, slave = pty.openpty()
         start = time.perf_counter()
         proc = subprocess.Popen(
-            [sys.executable, "-m", "eidolon.cli", "tui"],
+            [sys.executable, "-m", "subaru.cli", "tui"],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -107,7 +107,7 @@ def main():
             measure(
                 args[0],
                 lambda args=args: subprocess.run(
-                    [sys.executable, "-m", "eidolon.cli", *args],
+                    [sys.executable, "-m", "subaru.cli", *args],
                     stdout=subprocess.DEVNULL,
                     check=True,
                 ),

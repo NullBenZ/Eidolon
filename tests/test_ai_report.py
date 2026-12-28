@@ -1,9 +1,9 @@
 """
 Show AI mock output for the report.
 """
-from eidolon.adapters.hyprland.comparator import ConfigChange
-from eidolon.models import Finding, Label, Severity
-from eidolon.report import render_effect_view
+from subaru.adapters.hyprland.comparator import ConfigChange
+from subaru.models import Finding, Label, Severity
+from subaru.report import render_effect_view
 
 f = Finding(
     rule_id="HYP-004", title="Bad mode", label=Label.VERIFIED,

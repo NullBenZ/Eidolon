@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from eidolon.adapters.hyprland import machine, parse_config, run_checks, schema
-from eidolon.adapters.hyprland.checks import executable
-from eidolon.adapters.hyprland.comparator import compare_configs
-from eidolon.adapters.hyprland.loader import load_config
-from eidolon.cli import main
-from eidolon.coverage import compare_live, measure
+from subaru.adapters.hyprland import machine, parse_config, run_checks, schema
+from subaru.adapters.hyprland.checks import executable
+from subaru.adapters.hyprland.comparator import compare_configs
+from subaru.adapters.hyprland.loader import load_config
+from subaru.cli import main
+from subaru.coverage import compare_live, measure
 
 
 def lua(tmp_path, source):

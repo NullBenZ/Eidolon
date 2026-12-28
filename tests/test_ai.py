@@ -1,12 +1,12 @@
 """
-Tests for eidolon/ai.py — all mocked, no real API calls.
+Tests for subaru/ai.py — all mocked, no real API calls.
 """
 
 import json
 import os
 from unittest.mock import MagicMock, patch
 
-from eidolon.ai import (
+from subaru.ai import (
     GemmaProvider,
     changes_to_ai_items,
     load_dotenv,
@@ -200,8 +200,8 @@ def test_key_never_in_output():
 # ---------------------------------------------------------------------------
 
 def test_changes_to_ai_items():
-    from eidolon.adapters.hyprland.comparator import ConfigChange
-    from eidolon.models import Finding, Label, Severity
+    from subaru.adapters.hyprland.comparator import ConfigChange
+    from subaru.models import Finding, Label, Severity
 
     f = Finding(
         rule_id="HYP-004", title="Bad mode", label=Label.VERIFIED,

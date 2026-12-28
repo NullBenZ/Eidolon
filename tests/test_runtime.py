@@ -1,7 +1,7 @@
 """Sanitized Hyprland binding metadata. Commands are only literal test data."""
 
-from eidolon.adapters.hyprland import parse_config, runtime
-from eidolon.analysis import analyze
+from subaru.adapters.hyprland import parse_config, runtime
+from subaru.analysis import analyze
 
 
 def test_lua_reference_is_not_an_argument(tmp_path):

@@ -1,6 +1,6 @@
-from eidolon.adapters.hyprland.comparator import ConfigChange
-from eidolon.models import Finding, Label, Severity
-from eidolon.report import _parse_monitor_state, render_effect_view
+from subaru.adapters.hyprland.comparator import ConfigChange
+from subaru.models import Finding, Label, Severity
+from subaru.report import _parse_monitor_state, render_effect_view
 
 
 def _run_preview_test(changes, capsys):
