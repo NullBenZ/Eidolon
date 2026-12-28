@@ -137,6 +137,7 @@ class Shell(App):
 
             self.graphics = Placements()
         self.pictures = []
+        self.veil = None
 
     def compose(self):
         self.brand = Static(id="brand")
@@ -277,6 +278,7 @@ class Shell(App):
         ui = self.settings.ui
         width = max(12, self.viewport.width - (2 if self.small else 4))
         menu = self.active()
+        self.veil = None
         if menu and (
             menu.kind == "home"
             or (menu.kind == "appearance setting" and self.viewport.height >= 32)
@@ -302,6 +304,21 @@ class Shell(App):
                     else f"{backend}   ·   AI {'on' if self.settings.ai.enabled else 'off'}"
                 ),
             ]
+            if (
+                self.graphics
+                and not self.is_headless
+                and not self.no_color
+                and self.settings.preview.display != "text"
+                and self.console.color_system == "truecolor"
+                and ui.theme != "native"
+                and ui.mascot
+                and ui.artwork == "pixel"
+                and ui.interface != "minimal"
+                and width >= 105
+                and self.viewport.height >= 32
+            ):
+                # A 25 by 24 pixel sprite scaled to 20 columns, with square pixels.
+                self.veil = (20, max(5, min(10, round(19.2 / panes.cell_ratio()))))
             text = art.masthead(
                 ui,
                 width,
@@ -309,6 +326,8 @@ class Shell(App):
                 lines,
                 self.ink,
                 "utf" in (sys.__stdout__.encoding or "").lower(),
+                basic=self.console.color_system == "standard",
+                reserve=self.veil,
             )
         else:
             title = "session"
@@ -334,7 +353,8 @@ class Shell(App):
                 True,
             )
         self.brand.styles.height = text.plain.count("\n") + 1
-        self.brand.update(text)
+        if self.brand.content != text:
+            self.brand.update(text)
 
     def on_resize(self, event):
         if self.ready:
@@ -494,7 +514,12 @@ class Shell(App):
         # Regions are final only after Textual has laid out this frame.
         region = self.menu.region
         images = []
-        if (
+        if self.veil and self.brand.screen is self.screen:
+            box = self.brand.region
+            w, h = self.veil
+            if box.width >= w and box.height >= h:
+                images.append((box.x, box.y, w, h, art.veil_rgba()))
+        elif (
             self.menu.display
             and self.menu.screen is self.screen
             and not self.is_headless

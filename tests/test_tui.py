@@ -725,3 +725,41 @@ def test_kitty_placements_are_bounded_and_scoped():
     owned.update(out)
     assert out.write.call_args.args[0] == f"\033_Ga=d,d=I,i={owned.ids[0]},q=2\033\\"
     assert not owned.visible
+
+
+def test_missing_executable_checkpoint_round_trip(root):
+    from subaru import checkpoints
+
+    keys = root.with_name("keys.conf")
+    before = keys.read_bytes()
+
+    async def apply(a, p):
+        await send(a, p, "/apply")
+        await p.press("down", "enter")
+        await send(a, p, "APPLY")
+
+    async def scenario(a, p):
+        await send(a, p, "/errors")
+        await p.press("enter", "enter")
+        await settle(a, p)
+        assert "Replace foot with kitty" in a.rows[0][0]
+        await p.press("enter", "enter")
+        await settle(a, p)
+        assert b"kitty" in a.draft.data and keys.read_bytes() == before
+        await apply(a, p)
+        assert b"kitty" in keys.read_bytes()
+        saved = checkpoints.history()[0]
+        assert checkpoints.material(saved)[keys] == (before, keys.read_bytes())
+        await send(a, p, "/history")
+        await p.press("enter")
+        await settle(a, p)
+        await p.press("end", "enter")
+        await settle(a, p)
+        assert a.active().kind == "review"
+        await apply(a, p)
+        assert keys.read_bytes() == before
+        assert checkpoints.history()[0]["parent"] == saved["id"]
+
+    settings = Settings()
+    settings.preview.enabled = False
+    run(scenario, root, settings, size=(110, 32))

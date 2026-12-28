@@ -127,3 +127,42 @@ def test_legacy_setting_edit_keeps_implicit_key_name(legacy):
     assert saved == load_settings()
     assert saved.ai.api_key_env == "EIDOLON_API_KEY"
     assert "personal note" in (legacy / "config.toml").read_text()
+
+
+def test_veil_fallbacks_and_alignment():
+    from subaru import report
+
+    ui = Settings().ui
+    ink = dict.fromkeys([*report.ROLES, "silver"], "#C6C2D3")
+    lines = ["Hyprland", "config", "AI off"]
+
+    def render(width, height, unicode=True):
+        return art.masthead(ui, width, height, lines, ink, unicode).plain
+
+    assert "▀" in render(78, 24)
+    assert "▀" not in render(58, 20)
+    assert render(120, 36).count("\n") == 9
+    assert render(120, 36, False).isascii()
+    ui.color = "ansi"
+    assert "▓" in render(120, 36)
+    ui.artwork = "off"
+    assert "▓" not in render(120, 36)
+    for image in (art.MEDIUM, art.SMALL):
+        full, mono = art.portrait(image, True), art.portrait(image, False)
+        assert len(full) == len(mono) == len(image) // 2
+        assert [r.cell_len for r in full] == [r.cell_len for r in mono]
+        assert not any(row.spans for row in mono)
+
+
+def test_scaled_kitty_veil_has_transparent_edges():
+    from subaru.tui.graphics import transmit
+
+    w, h, data = art.veil_rgba()
+    assert w * 24 == h * 25
+    assert len(data) == w * h * 4
+    assert data[:4] == bytes(4)
+    assert data[(h // 2 * w + w // 2) * 4 + 3] == 255
+    parts = list(transmit(25, 0, 1, 20, 8, (w, h, data)))
+    assert f"f=32,s={w},v={h}" in parts[1] and "c=20,r=8" in parts[1]
+    assert "m=0;" in parts[-2] and "o=z" in parts[1]
+    assert sum(map(len, parts)) < 4096
