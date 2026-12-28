@@ -176,7 +176,6 @@ def arguments(argv):
         print("subaru", __version__)
         return None
     commands = {
-        "migrate": "Inspect legacy data, or copy safe preferences with --apply",
         "lsp": "Serve editor requests over stdio",
         "try": "Edit and temporarily apply literal appearance settings",
         "status": "Inspect pending recovery",
@@ -206,7 +205,7 @@ def arguments(argv):
             "Preview": "preview screenshot try",
             "Recover": "history checkpoint undo status rollback recover",
             "Integrate": "lsp",
-            "Configure": "setup migrate",
+            "Configure": "setup",
         }
         for title, names in groups.items():
             print("\n" + title)
@@ -263,10 +262,6 @@ def command_options(p, cmd):
         p.add_argument("--search", default="")
         p.add_argument("--root")
     if cmd in {"status", "history", "rollback", "recover"}:
-        p.add_argument("--json", action="store_true")
-        return
-    if cmd == "migrate":
-        p.add_argument("--apply", action="store_true")
         p.add_argument("--json", action="store_true")
         return
     if cmd == "lsp":
@@ -459,10 +454,6 @@ def run(argv):
             for line in lines:
                 say(line)
             return int(any(line.startswith("Unresolved") for line in lines))
-        if cmd == "migrate":
-            from .migration import migrate
-
-            return migrate(args.apply, args.json)
         if storage.journal().exists():
             from .trial import recover
 

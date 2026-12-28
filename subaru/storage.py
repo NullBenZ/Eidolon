@@ -141,11 +141,9 @@ def _publish(tmp, staged, data, path, info, original):
 
 
 def journal():
-    from .paths import base
+    from .paths import state_dir
 
-    return (
-        base("STATE_HOME", ".local/state") / "eidolon" / "transaction.json"
-    )  # Shared flock with existing watchdogs
+    return state_dir() / "transaction.json"
 
 
 @contextmanager

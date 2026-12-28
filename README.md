@@ -8,11 +8,12 @@ Open `subaru` to check a configuration, follow a value to its source and try a c
 
 ## Install
 
-Use Linux with Python 3.10 or newer, venv and pip. Static checks work without a running desktop. From a checkout containing Subaru, run the installer below. The [upstream repository](https://github.com/NullBenZ/Eidolon) still uses the Eidolon name.
+Subaru runs on Linux with Python 3.10 or newer, venv and pip. Static analysis and simulated previews work without a running desktop. From the repository root, run the [user-local installer](install.sh).
 
 ```sh
 ./install.sh standard
 export PATH="$HOME/.local/bin:$PATH"
+subaru --version
 subaru doctor
 ```
 
@@ -149,15 +150,20 @@ An **armed trial writes real files** and may reload a verified original composit
 
 Type `TRY` to arm the independent watchdog. Use K then Enter to keep, R then Enter to restore, or let the deadline expire. The TUI offers `/try`, `/confirm` and `/rollback`. Both complete graphs must qualify. Trials accept restricted literal appearance settings and unchanged simple Hyprlang sources, or canonical single-file Lua assignments. They reject commands, variables, plugins and dynamic code.
 
-Use `subaru status` to inspect pending work, `subaru rollback` to stop a trial and `subaru recover` for interrupted transactions. Startup may reconcile an expired trial. External changes, unverifiable backups or lost access can require manual recovery. Preserve the shared journal under `$XDG_STATE_HOME/eidolon` (default `~/.local/state/eidolon`) and inspect affected files before retrying.
+Use `subaru status` to inspect pending work, `subaru rollback` to stop a trial and `subaru recover` for interrupted transactions. Startup may reconcile an expired trial. External changes, unverifiable backups or lost access can require manual recovery. Keep the journal intact and inspect the affected files before retrying.
 
-## Migrating from Eidolon
+### Where Subaru stores your data
 
-Run `subaru status` first. Keep the old installation and its environment available until any pending trial is resolved. Both names share the journal, transaction lock and trial events. Older adjacent backups are available through `/undo`. Verified native builds and cached dependencies can remain in place.
+Subaru respects absolute XDG paths. The table shows the defaults when those variables are unset.
 
-`subaru migrate` previews preference and acknowledgement migration. `subaru migrate --apply` creates missing Subaru files when safe, verifies them and preserves the originals. Conflicts require manual review. The copy contains validated fields and the name of the credential variable. Keep any comments in the original. Without migration, missing Subaru preferences fall back to the old locations and preference edits use the active file.
+| Location | Contents |
+| --- | --- |
+| `~/.config/subaru/` | Preferences in `config.toml` |
+| `~/.local/state/subaru/` | Pending `transaction.json`, trial events in `history.json`, acknowledgements and `checkpoints/` |
+| `~/.local/share/subaru/` | Managed native builds in `native/` and the installer’s Python environment in `venv/` |
+| `~/.cache/subaru/` | Reusable build inputs and caches |
 
-The user installer adds an `eidolon` compatibility link when the name is free. Existing launchers keep their owners. The Python distribution exposes `subaru` only. Update scripts and editor commands during the pre-1.0 transition. Retirement of the alias will be announced separately.
+Before upgrading or moving an installation, run `subaru status` with the current environment. Resolve pending work there first. Keep the same state directory for every process that edits a given configuration. A copy of the state directory alone omits the backups beside your source files.
 
 ## Editor integrations
 
@@ -193,7 +199,21 @@ AI is optional and disabled by default. Supported providers include OpenAI-compa
 - If the live viewer is unavailable, use an explicit output file or check the graphical session. Avoid overwriting old exports.
 - `subaru setup native --clean` removes verified managed native builds. To remove the script installation, first verify the launcher symlink and the environment's `.subaru` marker. Preserve settings, state, exports and backups separately.
 
-For development run `./install.sh dev`, then use its Python environment for `python -m pytest`, `ruff check .`, `mypy subaru`, `python -m build` and `python tools/benchmark.py`. The optional GPU checks are `python tools/verify-previews.py` and `python tools/verify-live.py`. Both use disposable inputs.
+For development, use a fresh virtual environment in your checkout. The distribution is `subaru-hyprland`. The `subaru` command and `python -m subaru` run the same CLI.
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[dev]'
+python -m subaru --version
+python -m pip check
+python -m pytest -q -ra
+ruff check .
+python -m mypy subaru
+python -m build
+```
+
+Use `python tools/benchmark.py` for local timings. The optional GPU checks are `python tools/verify-previews.py` and `python tools/verify-live.py`. Both use disposable inputs.
 
 ## License
 

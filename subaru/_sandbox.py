@@ -78,7 +78,7 @@ def main(width, height, scale, transform, device, live=False):
         else [[int(width), int(height), float(scale), int(transform), 0, 0]]
     )
     argv = ["/host/host", *(str(d) for row in layout for d in row[:2])]
-    if any(Path("/host", name + "-build.json").is_file() for name in ("subaru", "eidolon")):
+    if Path("/host/subaru-build.json").is_file():
         argv.append(device)
     host = launch(argv, env=dict(os.environ, LD_LIBRARY_PATH="/host"))
 

@@ -18,7 +18,7 @@ HASH = re.compile("[a-f0-9]{64}")
 
 
 def directory(create=False):
-    base = paths.base("STATE_HOME", ".local/state") / "subaru"
+    base = paths.state_dir()
     root = base / "checkpoints"
     for folder in (base, root):
         if create:

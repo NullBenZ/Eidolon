@@ -73,6 +73,19 @@ def client(tmp_path):
             init = c.ask(
                 "initialize", {"rootUri": tmp_path.as_uri(), "capabilities": {}}
             )
+            assert init["serverInfo"]["name"] == "subaru"
+            commands = init["capabilities"]["executeCommandProvider"]["commands"]
+            assert set(commands) == {
+                f"subaru.{name}"
+                for name in (
+                    "inspect",
+                    "explain",
+                    "related",
+                    "coverage",
+                    "preview",
+                    "compare",
+                )
+            }
             assert init["capabilities"]["hoverProvider"]
             c.send("initialized", {})
             yield c

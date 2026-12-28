@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .paths import base, cache
+from .paths import cache
 
 PACKAGES = {
     "wlroots0.20": (
@@ -52,8 +52,6 @@ def extract(tmp, dest):
         stash = cache("builds")
         for file, suffix in [(package, ""), (sig, ".sig")]:
             local = stash / file.name
-            if not local.exists():
-                local = base("CACHE_HOME", ".cache") / "eidolon/builds" / file.name
             if local.is_file() and not local.is_symlink() and local.stat().st_size < 2**21:
                 shutil.copyfile(local, file)
             else:

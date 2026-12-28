@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 from . import arch
-from .paths import base, cache, native_dir
+from .paths import cache, native_dir
 
 SOURCE = Path(__file__).with_name("host.c")
 WLR = "wlroots-0.20"
@@ -28,26 +28,17 @@ FILES = {
 
 
 def host():
-    legacy = base("DATA_HOME", ".local/share") / "eidolon/native"
-    for root in (native_dir(), legacy):
-        current = root / "current"
-        if current.is_symlink():
-            name = os.readlink(current)
-            if re.fullmatch("build-[a-f0-9]{32}", name) and owned(root / name):
-                return root / name
-            break
-        if current.exists():
-            break
-    folder = Path(sys.prefix) / "libexec"
-    return folder / (
-        "eidolon"
-        if not (folder / "subaru").exists() and (folder / "eidolon").exists()
-        else "subaru"
-    )
+    root = native_dir()
+    current = root / "current"
+    if current.is_symlink():
+        name = os.readlink(current)
+        if re.fullmatch("build-[a-f0-9]{32}", name) and owned(root / name):
+            return root / name
+    return Path(sys.prefix) / "libexec/subaru"
 
 
 def managed(folder):
-    return any((folder / name).is_file() for name in (MARKER, "eidolon-build.json"))
+    return (folder / MARKER).is_file()
 
 
 def run(*args, env=None):
@@ -127,13 +118,12 @@ def owned(folder):
     if folder.is_symlink() or not re.fullmatch("build-[a-f0-9]{32}", folder.name):
         return
     try:
-        marker = MARKER if (folder / MARKER).exists() else "eidolon-build.json"
-        data = json.loads((folder / marker).read_text())
+        data = json.loads((folder / MARKER).read_text())
         if (
             isinstance(data, dict)
             and data.get("id") == folder.name
             and not any(p.is_symlink() or not p.is_file() for p in folder.iterdir())
-            and {p.name for p in folder.iterdir()} == set(data["files"]) | {marker}
+            and {p.name for p in folder.iterdir()} == set(data["files"]) | {MARKER}
             and data["files"] == hashes(folder)
             and "host" in data["files"]
         ):

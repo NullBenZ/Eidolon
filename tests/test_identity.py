@@ -1,9 +1,10 @@
-"""Compatibility, privacy and cell geometry at the branding boundary."""
+"""Subaru entry points, storage, privacy and terminal cell geometry."""
 
 import json
 import os
 import subprocess
 import sys
+from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
@@ -15,14 +16,14 @@ from subaru.tui import art, preferences
 
 
 @pytest.fixture
-def legacy(tmp_path, monkeypatch):
+def installed(tmp_path, monkeypatch):
     for key in ("CONFIG", "STATE", "DATA", "CACHE"):
         monkeypatch.setenv(f"XDG_{key}_HOME", str(tmp_path))
-    old = tmp_path / "eidolon"
-    old.mkdir(mode=0o700)
-    (old / "config.toml").write_text("[ui]\ntheme='light'\n# personal note\n")
-    (old / "acknowledged").write_text("a" * 64 + "\n")
-    return old
+    root = tmp_path / "subaru"
+    root.mkdir(mode=0o700)
+    (root / "config.toml").write_text("[ui]\ntheme='light'\n# personal note\n")
+    (root / "acknowledged").write_text("a" * 64 + "\n")
+    return root
 
 
 def test_version(capsys):
@@ -37,54 +38,75 @@ def test_version(capsys):
         )
 
 
-def test_discovery_copy_and_repeat(legacy, capsys):
-    new = legacy.parent / "subaru"
+def test_module_entry_point():
+    assert (
+        subprocess.check_output(
+            [sys.executable, "-m", "subaru", "--version"], text=True
+        ).strip()
+        == "subaru " + __version__
+    )
+
+
+def test_distribution():
+    package = distribution("subaru-hyprland")
+    assert package.version == __version__
+    assert [
+        (e.name, e.value) for e in package.entry_points if e.group == "console_scripts"
+    ] == [("subaru", "subaru.cli:main")]
+
+
+def test_discovery_and_repeat(installed):
+    assert paths.settings_path() == installed / "config.toml"
     assert load_settings().ui.theme == "light"
     assert preferences.acknowledgements() == {"a" * 64}
-    assert cli.main(["migrate", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["items"]["config.toml"] == "copy"
-    assert not new.exists()
     for _ in range(2):
-        assert cli.main(["migrate", "--apply"]) == 0
-        assert load_settings().ai.api_key_env == "EIDOLON_API_KEY"
-        assert load_settings().ui.theme == "light"
-    assert paths.settings_path() == new / "config.toml"
-    assert "personal" not in paths.settings_path().read_text()
-    assert paths.settings_path().stat().st_mode & 0o777 == 0o600
-    assert "personal" in (legacy / "config.toml").read_text()
-    paths.settings_path().write_text("[ui]\ntheme='mono'")
-    assert cli.main(["migrate", "--apply"]) == 1
-    assert load_settings().ui.theme == "mono"
+        preferences.save(load_settings(), "ui.theme", "mono")
+        assert load_settings().ui.theme == "mono"
+        assert paths.settings_path().stat().st_mode & 0o777 == 0o600
+    assert "personal note" in paths.settings_path().read_text()
 
 
-def test_pending_and_history(legacy):
-    storage.save_record(legacy / "history.json", [{"state": "rolled back"}])
+def test_relative_xdg_paths_fall_back_to_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in ("CONFIG", "STATE", "DATA", "CACHE"):
+        monkeypatch.setenv(f"XDG_{key}_HOME", "relative")
+    assert paths.settings_path() == tmp_path / ".config/subaru/config.toml"
+    assert storage.journal() == tmp_path / ".local/state/subaru/transaction.json"
+    assert paths.native_dir() == tmp_path / ".local/share/subaru/native"
+    assert paths.cache("builds") == tmp_path / ".cache/subaru/builds"
+
+
+def test_pending_and_history(installed):
+    storage.save_record(installed / "history.json", [{"state": "rolled back"}])
     assert trial.history()[0]["state"] == "rolled back"
-    pending = legacy / "transaction.json"
+    pending = installed / "transaction.json"
     pending.write_text("pending")
-    assert cli.main(["migrate", "--apply"]) == 1
-    assert not (legacy.parent / "subaru").exists()
     assert storage.journal() == pending
     with pytest.raises(ValueError, match="Pending"), storage._transaction():
         pytest.fail("entered locked journal")
     assert pending.read_text() == "pending"
 
 
-def test_migration_rejects_credentials_and_links(legacy, capsys):
-    file = legacy / "config.toml"
-    file.write_text("[ai]\nbase_url='https://user:private@example.com'")
-    assert cli.main(["migrate", "--apply"]) == 1
+def test_setting_rejects_credentials_and_links(installed, capsys):
+    file = installed / "config.toml"
+    original = file.read_bytes()
+    with pytest.raises(ValueError, match="Invalid setting"):
+        preferences.save(
+            load_settings(), "ai.base_url", "https://user:private@example.com"
+        )
     assert "private" not in capsys.readouterr().out
-    file.write_text("")
-    (legacy.parent / "subaru").symlink_to(legacy)
-    assert cli.main(["migrate", "--apply"]) == 1
+    target = file.rename(installed / "linked.toml")
+    file.symlink_to(target)
+    with pytest.raises(ValueError, match="linked"):
+        preferences.save(load_settings(), "ui.theme", "mono")
+    assert target.read_bytes() == original
 
 
-def test_old_host_verified(legacy):
-    build = legacy / "native" / ("build-" + "a" * 32)
+def test_managed_host_verified(installed):
+    build = installed / "native" / ("build-" + "a" * 32)
     build.mkdir(parents=True)
     (build / "host").write_text("host")
-    (build / "eidolon-build.json").write_text(
+    (build / "subaru-build.json").write_text(
         json.dumps({"id": build.name, "files": native.hashes(build)})
     )
     os.symlink(build.name, build.parent / "current")
@@ -122,11 +144,11 @@ def test_cell_budget(width, height):
     assert len({art.seal(str(i)) for i in range(200)}) == 7
 
 
-def test_legacy_setting_edit_keeps_implicit_key_name(legacy):
+def test_setting_edit_keeps_implicit_key_name(installed):
     saved = preferences.save(load_settings(), "ui.theme", "mono")
     assert saved == load_settings()
-    assert saved.ai.api_key_env == "EIDOLON_API_KEY"
-    assert "personal note" in (legacy / "config.toml").read_text()
+    assert saved.ai.api_key_env == "SUBARU_API_KEY"
+    assert "personal note" in (installed / "config.toml").read_text()
 
 
 def test_veil_fallbacks_and_alignment():

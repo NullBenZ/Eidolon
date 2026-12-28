@@ -254,7 +254,7 @@ def serve():
     @server.feature(t.WORKSPACE_DID_CHANGE_CONFIGURATION)
     def configure(params):
         if isinstance(params.settings, dict):
-            options = params.settings.get("subaru", params.settings.get("eidolon", params.settings))
+            options = params.settings.get("subaru", params.settings)
             if isinstance(options, dict):
                 if options.get("severity") in ("warning", "info", "error"):
                     settings["severity"] = options["severity"]
@@ -420,14 +420,12 @@ def serve():
         message = uri + (f" · line {selection.start.line + 1}" if selection else "")
         server.window_show_message(t.ShowMessageParams(t.MessageType.Info, message))
 
-    @server.command("eidolon.inspect")
     @server.command("subaru.inspect")
     async def inspect_preview(uri: str):
         output = await render(uri, False)
         if output:
             await reveal(output)
 
-    @server.command("eidolon.explain")
     @server.command("subaru.explain")
     async def explain(uri: str, version: int, ordinal: int):
         a = await current(uri)
@@ -436,7 +434,6 @@ def serve():
             server.window_show_message(t.ShowMessageParams(t.MessageType.Info, message))
             return message
 
-    @server.command("eidolon.related")
     @server.command("subaru.related")
     async def related(uri: str, version: int, ordinal: int):
         a = await current(uri)
@@ -631,7 +628,6 @@ def serve():
                     ]
                 )
 
-    @server.command("eidolon.coverage")
     @server.command("subaru.coverage")
     async def coverage(uri: str):
         if a := await current(uri):
@@ -677,12 +673,10 @@ def serve():
             cancels.discard(flag)
             flag.set()
 
-    @server.command("eidolon.preview")
     @server.command("subaru.preview")
     async def show(uri: str):
         return await render(uri, False)
 
-    @server.command("eidolon.compare")
     @server.command("subaru.compare")
     async def compare(uri: str):
         return await render(uri, True)

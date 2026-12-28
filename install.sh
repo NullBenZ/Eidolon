@@ -72,7 +72,3 @@ if [ "$mode" = full ]; then
     "$bin/subaru" setup native $native
     "$bin/subaru" doctor --preview
 fi
-# Leave an existing installation (including its detached watchdog) untouched.
-if [ ! -e "$bin/eidolon" ] && [ ! -L "$bin/eidolon" ]; then
-    ln -s "$target/bin/subaru" "$bin/eidolon"
-fi

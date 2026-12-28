@@ -7,7 +7,7 @@ from typing import get_args
 from urllib.parse import urlsplit
 
 from ..diagnostics import redact
-from ..paths import base, preference, settings_path
+from ..paths import settings_path, state_dir
 from ..settings import Settings, editor_command, load_settings
 
 SECTIONS = {
@@ -117,10 +117,7 @@ def save(settings, key, value):
         elif name == "timeout":
             value = float(value)
         doc[section][name] = value
-        data = doc.unwrap()
-        if path.parent.name == "eidolon":
-            data.setdefault("ai", {}).setdefault("api_key_env", "EIDOLON_API_KEY")
-        updated = Settings.model_validate(data)
+        updated = Settings.model_validate(doc.unwrap())
     except (TypeError, ValueError):
         raise ValueError(
             "Invalid setting. Use an environment variable for credentials."
@@ -130,7 +127,7 @@ def save(settings, key, value):
 
 
 def acknowledgements(key=None, remove=False):
-    path = preference(base("STATE_HOME", ".local/state"), "acknowledged")
+    path = state_dir() / "acknowledged"
     old = path.read_text() if path.exists() else ""
     values = set(old.splitlines())
     if key:

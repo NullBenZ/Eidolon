@@ -13,16 +13,12 @@ def config_home():
     return base("CONFIG_HOME", ".config")
 
 
-def preference(root, filename):
-    current = root / "subaru" / filename
-    old = root / "eidolon" / filename
-    if not os.path.lexists(current) and old.is_file():
-        return old
-    return current
-
-
 def settings_path():
-    return preference(config_home(), "config.toml")
+    return config_home() / "subaru" / "config.toml"
+
+
+def state_dir():
+    return base("STATE_HOME", ".local/state") / "subaru"
 
 
 def native_dir():

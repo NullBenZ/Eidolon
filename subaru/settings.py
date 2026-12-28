@@ -157,8 +157,6 @@ def load_settings(**overrides) -> Settings:
         ai = data.setdefault("ai", {})
         if not isinstance(ai, dict):
             raise TypeError("Expected an AI settings table")
-        if path.parent.name == "eidolon":
-            ai.setdefault("api_key_env", "EIDOLON_API_KEY")
         ai.update({k: v for k, v in overrides.items() if v is not None})
         return Settings.model_validate(data)
     except (ValueError, TypeError):
