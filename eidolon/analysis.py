@@ -29,10 +29,16 @@ class Analysis:
         return Diagnostics(self.cfg)
 
     @cached_property
+    def edits(self):
+        from .edits import EditIndex
+
+        return EditIndex(self.cfg)
+
+    @cached_property
     def coverage(self):
         from .coverage import measure
 
-        return measure(self.cfg, self.raw)
+        return measure(self.cfg, self.raw, analysis=self)
 
     def subset(self, kind):
         if kind == "all":
@@ -80,3 +86,54 @@ def analyze(path, root=None):
     result = Analysis(cfg, monitors)
     result.elapsed = (time.perf_counter() - start) * 1000
     return result
+
+
+def describe(analysis):
+    """Enrich analyze JSON without forcing every check to build editor indexes."""
+    from bisect import bisect_right
+
+    from .trial import eligible
+    from .visual import capability
+
+    cfg = analysis.cfg
+    try:
+        eligible(analysis)
+        trial_reason = ""
+    except ValueError as exc:
+        trial_reason = str(exc)
+    edits = analysis.edits
+    records = []
+    lines = {}
+    for name, data in edits.texts.items():
+        lines[name] = [0, *(i + 1 for i, b in enumerate(data) if b == 10)]
+    for s in cfg.settings:
+        fields = {}
+        for key, t in edits.targets.get(s.ordinal, {}).items():
+            affected = edits.affected[edits.identity(t)]
+            fields[key] = {
+                "source": t,
+                "affected": affected[:256],
+                "affected_count": len(affected),
+            }
+        column = None
+        if s.start_byte is not None and s.file in lines:
+            starts = lines[s.file]
+            first = starts[bisect_right(starts, s.start_byte) - 1]
+            column = len(edits.texts[s.file][first : s.start_byte].decode()) + 1
+        records.append(
+            {
+                "ordinal": s.ordinal,
+                "column": column,
+                "include_chain": cfg.chains.get(s.ordinal, (s.file,)),
+                "validation": analysis.coverage["validation_by_ordinal"].get(s.ordinal),
+                "preview": capability(s),
+                "literals": fields,
+            }
+        )
+    return {
+        "coverage": analysis.coverage,
+        "records": records,
+        "file_probes": cfg.probes,
+        "trial_exclusion": trial_reason or None,
+        "inactive": cfg.inactive,
+    }

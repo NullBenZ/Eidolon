@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 
 @dataclass(slots=True, kw_only=True)
@@ -10,6 +11,7 @@ class Mode:
 @dataclass(slots=True, kw_only=True)
 class MonitorInfo:
     name: str
+    description: str = ""
     active_mode: Mode | None = None
     available_modes: list[Mode] = field(default_factory=list)
 
@@ -98,8 +100,12 @@ class HyprlandConfig:
     schema_version: str = ""
     schema_reference: str = ""
     options: dict = field(default_factory=dict)
+    probes: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    origins: dict[int, tuple[str, int, int]] = field(default_factory=dict)
+    chains: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
 
+@lru_cache(maxsize=128)
 def normalize_mods(mods):
     names = {"mod4": "super", "win": "super", "control": "ctrl", "mod1": "alt"}
     return " ".join(

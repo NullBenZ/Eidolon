@@ -135,18 +135,22 @@ def record():
         ):
             raise ValueError("Invalid recovery state")
         storage.validate_entries(data["entries"])
-        targets = set()
+        targets = {}
         for name, (real, old, inode) in data["files"].items():
             if (
                 not Path(name).is_absolute()
                 or not Path(real).is_absolute()
                 or not isinstance(old, str)
+                or not re.fullmatch("[0-9a-f]{64}", old)
+                or real in targets
+                and targets[real] != old
                 or not isinstance(inode, list)
                 or len(inode) != 2
+                or any(type(i) is not int for i in inode)
             ):
                 raise ValueError("Invalid transaction file")
-            targets.add(real)
-        if any(row["target"] not in targets for row in data["entries"]):
+            targets[real] = old
+        if any(targets.get(row["target"]) != row["old"] for row in data["entries"]):
             raise ValueError("Invalid transaction target")
         if any(
             type(row.get(key)) is not int
@@ -180,7 +184,12 @@ def unchanged(tx, applied):
             info = storage.check_writable(path)
             if info.st_mode != row["mode"] or info.st_gid != row["gid"]:
                 raise ValueError(f"Configuration permissions changed · {name}")
-            if storage.get_file_hash(Path(row["backup"])) != row["old"]:
+            backup = Path(row["backup"])
+            if (
+                backup not in storage.backups(path)
+                or backup.lstat().st_nlink != 1
+                or storage.get_file_hash(backup) != row["old"]
+            ):
                 raise ValueError(f"Trial backup changed · {name}")
         if (
             Path(name).resolve() != path

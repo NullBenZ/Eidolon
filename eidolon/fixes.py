@@ -1,7 +1,7 @@
 """Literal byte-span corrections. Recompute after every individual selection."""
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import get_close_matches
 from pathlib import Path
@@ -196,10 +196,7 @@ def alternatives(old, new, path, data, findings, monitors):
 
 def file_choices(before, after, new, path, data, findings, monitors):
     lua = path.suffix == ".lua"
-    lines = data.splitlines(keepends=True)
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line))
+    occurrences = Counter((s.start_byte, s.end_byte) for s in after)
 
     previous = {}
     for s in before:
@@ -207,7 +204,7 @@ def file_choices(before, after, new, path, data, findings, monitors):
             previous[s.setting, getattr(s, "name", "")] = s
     rules = {}
     for f in findings:
-        rules.setdefault((f.source, f.line_number, f.title), set()).add(f.rule_id)
+        rules.setdefault(f.ordinal, set()).add(f.rule_id)
     fixes = []
     types = installed_types()
     known = new.options.keys() or (BOOLEANS | INTS | GAPS | NESTED | types.keys())
@@ -223,11 +220,13 @@ def file_choices(before, after, new, path, data, findings, monitors):
             or s.reason
             or s.derived
             or s.scope
+            or s.start_byte is None
+            or occurrences[s.start_byte, s.end_byte] != 1
             or not s.setting
         ):
             continue
         monitor = s.category == "Monitor"
-        ids = rules.get((s.file, s.line_number, s.setting), set())
+        ids = rules.get(s.ordinal, set())
         key = s.setting
         if (
             "HYP-006" in ids
@@ -245,17 +244,13 @@ def file_choices(before, after, new, path, data, findings, monitors):
             and (key in known or "." not in key)
         ):
             continue
-        raw = s.raw_line.encode()
+        base = s.start_byte
+        raw = data[base : s.end_byte]
         if (
             not raw
-            or (not lua and "##" in s.raw_line)
-            or not 1 <= s.line_number <= len(lines)
+            or b"##" in raw
+            or (raw != s.raw_line.encode() if lua else raw not in s.raw_line.encode())
         ):
-            continue
-        start = offsets[s.line_number - 1]
-        limit = offsets[s.line_number] + len(raw) - 1
-        base = data.find(raw, start, limit)
-        if base < 0 or data.find(raw, base + 1, limit) >= 0:
             continue
         fields = spans(raw, monitor, lua)
         prior = previous.get((key, getattr(s, "name", "")))

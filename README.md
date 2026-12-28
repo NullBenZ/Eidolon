@@ -75,6 +75,10 @@ Use explicit paths when multiple roots exist. Without a path, Eidolon looks for 
 - **Validation** uses local rules, installed stubs, bundled Hyprland 0.54.0 and 0.57.2 metadata and available read-only IPC. Severity and confidence are separate. A verified finding applies to the stated check. `LIKELY` and `UNKNOWN` call for review. Coverage counts encountered declarations. `--live` compares selected values with the running session.
 - **Review** compares effective values, source dependencies, overrides, ordering and newly introduced issues. Inspect the raw diff whenever behavior is uncertain. A proposed correction still requires review and an explicit save.
 
+`analyze --json` adds source chains, literal spans, affected record IDs, validation status and preview support to the check snapshot. Byte ranges use UTF-8 and exclude the end offset. Lines and columns start at one. An editable record has at least one directly replaceable literal. Indirect edits require review of the origin and its consumers. Neither count grants temporary application permission.
+
+`coverage --json` separates parsed syntax, recognized categories and static resolution. Each encountered record receives one validation status. Validation includes failed checks. A callback can have a known registration and unknown future effects. Live comparison counts repeated bindings, reports observable action matches separately and leaves opaque callbacks inconclusive. A fallback monitor rule does not establish the physical mode.
+
 ## Visual previews
 
 ```sh
@@ -153,7 +157,7 @@ base_url = ""
 api_key_env = "EIDOLON_API_KEY"
 ```
 
-AI is optional and disabled by default. Supported providers include OpenAI-compatible endpoints, OpenAI, Responses, Anthropic, Gemini, OpenRouter and Ollama. Set the endpoint and model deliberately and keep credentials in the named environment variable. When enabled, explanations and `eidolon suggest PATH "request"` can send request text, selected settings or finding details to the configured service. Keep secrets out of requests. AI replies never decide validation results. Visual proposals are restricted to supported Hyprlang literals.
+AI is optional and disabled by default. Supported providers include OpenAI-compatible endpoints, OpenAI, Responses, Anthropic, Gemini, OpenRouter and Ollama. Set the endpoint and model deliberately and keep credentials in the named environment variable. When enabled, explanations and `eidolon suggest PATH "request"` can send request text, selected settings or finding details to the configured service. Keep secrets out of requests. AI replies never decide validation results. Visual proposals are restricted to supported Hyprlang literals or an existing direct Lua appearance literal in the selected file. Lua proposals use the same validated byte edits as local adjustments.
 
 ## Troubleshooting and development
 

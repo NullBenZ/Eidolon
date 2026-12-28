@@ -39,10 +39,21 @@ class Dispatcher:
     args: list
 
 
+@dataclass
+class Handle:
+    contents: str | None
+    closed: bool = False
+
+
+class Results(tuple):
+    """Only the last function call in a Lua expression list expands."""
+
+
 class Table(dict):
     def __init__(self):
         super().__init__()
         self.fields = {}
+        self.origins = {}
 
     def array(self):
         if set(self) != set(range(1, len(self) + 1)):

@@ -119,6 +119,8 @@ class Parser:
             | installed_types().keys()
         }
         self.include = include
+        self.chain: tuple[str, ...] = ()
+        self.probe: Callable | None = None
         self.submap = ""
         self.bindings: dict[str, list[BindDirective]] = {}
         self.last: dict[str, Directive] = {}
@@ -150,8 +152,11 @@ class Parser:
         cfg = self.config
         effective = value
         unresolved = []
+        if not lua and "$" in key and not key.startswith("$"):
+            deps = [m[1] or m[2] for m in VARIABLE.finditer(key)]
+            key = expand_variables(key, self.variables)
         if not lua and ("$" in value or "{{" in value):
-            deps = [m[1] or m[2] for m in VARIABLE.finditer(value)]
+            deps = [*deps, *(m[1] or m[2] for m in VARIABLE.finditer(value))]
             effective = expand_variables(value, self.variables)
             if "{{" in effective:
                 try:
@@ -165,6 +170,8 @@ class Parser:
                     raise ValueError("Variable dependency limit exceeded")
             deps = list(direct)
             unresolved = [m[1] or m[2] for m in VARIABLE.finditer(effective)]
+        if not lua and not key.startswith("$") and "\\" in effective:
+            effective = re.sub(r"\\([{}\\])", r"\1", effective)
         self.total += len(effective) + len(raw)
         if deps:
             self.total += sum(map(len, deps))
@@ -199,6 +206,10 @@ class Parser:
                 cfg.variables[name] = self.variables[name] = effective
                 self.origins[name] = deps
             item = Directive(**common, category="Variable")
+        elif lua and key in {"io.open", "pairs"}:
+            item = Directive(
+                **common, category="Probe" if key == "io.open" else "Iteration"
+            )
         elif key == "monitor":
             parts = fields(effective)
             name, res, pos, scale = (parts + [""] * 4)[:4]
@@ -292,6 +303,8 @@ class Parser:
             else:
                 cfg.effective.pop(ident, None)
                 cfg.locations.pop(ident, None)
+        if len(self.chain) > 1:
+            cfg.chains[item.ordinal] = self.chain
         cfg.settings.append(item)
         if isinstance(item, SourceDirective) and self.include:
             self.include(item)
@@ -309,7 +322,18 @@ class Parser:
         conditions: list[tuple[bool, int, str]] = []
         disabled = 0
         stack: list[tuple[str, int, str, int]] = []
-        for n, raw in enumerate(lines, 1):
+        cursor = 0
+        while cursor < len(lines):
+            n = cursor + 1
+            raw = lines[cursor]
+            cursor += 1
+            if raw.endswith("\\") and cursor < len(lines):
+                pieces = []
+                while raw.endswith("\\") and cursor < len(lines):
+                    pieces.append(raw[:-1])
+                    raw = lines[cursor]
+                    cursor += 1
+                raw = "".join([*pieces, raw])
             if len(raw) > MAX_VALUE:
                 raise ValueError(f"Line too long at {file}:{n}")
             offset = offsets[n - 1]
@@ -361,6 +385,12 @@ class Parser:
                     offset + (len(trimmed) if ascii_text else len(trimmed.encode())),
                     n,
                 )
+                if cursor != n:
+                    self.span = (
+                        offset,
+                        offsets[cursor - 1] + len(lines[cursor - 1].encode()),
+                        cursor,
+                    )
                 if key == "}" and stack:
                     section, start, _, first = stack.pop()
                     if section == "monitorv2":

@@ -246,10 +246,16 @@ def explain(analysis, item):
     if meta:
         lines.extend(
             f"{k.title()} · {meta[k]}"
-            for k in ("type", "minimum", "maximum", "default", "preview")
+            for k in ("type", "minimum", "maximum", "default")
             if meta.get(k) is not None
         )
         lines.append("Reference · " + cfg.schema_reference)
+    from .visual import capability
+
+    lines.append("Preview support · " + capability(item))
+    if item.ordinal in cfg.origins and item.dependencies:
+        file, start, _ = cfg.origins[item.ordinal]
+        lines.append(f"Literal origin · {file} · byte {start}")
     if item.category == "Keybind":
         lines.append(
             f"{item.signature} → {item.dispatcher} · {item.submap or 'default map'}"

@@ -22,6 +22,7 @@ from .settings import Settings, editor_command
 from .storage import backup_file, get_file_hash
 
 __all__ = [
+    "_apply_suggestion_to_content",
     "backup_file",
     "get_file_hash",
     "handle_doctor",
@@ -52,32 +53,28 @@ def run_editor(path: Path, command=""):
 
 
 def _suggest(request, cfg, path, provider):
-    if (
-        path.suffix.lower() == ".lua"
-        or Path(cfg.root).suffix.lower() == ".lua"
-        or not any(
-            w in request.lower()
-            for w in [
-                "monitor",
-                "resolution",
-                "display",
-                "screen",
-                "scale",
-                "refresh",
-                "hz",
-                "gaps",
-                "gap",
-                "border",
-                "opacity",
-                "blur",
-                "shadow",
-                "rounding",
-                "layout",
-            ]
-        )
+    if not any(
+        w in request.lower()
+        for w in [
+            "monitor",
+            "resolution",
+            "display",
+            "screen",
+            "scale",
+            "refresh",
+            "hz",
+            "gaps",
+            "gap",
+            "border",
+            "opacity",
+            "blur",
+            "shadow",
+            "rounding",
+            "layout",
+        ]
     ):
         say(
-            "Not supported yet. Suggestions cover Hyprlang monitors and visual settings."
+            "Not supported yet. Suggestions cover visual literals and Hyprlang monitors."
         )
         return
     if not provider.is_configured:
@@ -353,7 +350,9 @@ def handle_edit(
         proposals = _suggest(request, old, path, provider)
         if not proposals:
             return 1
-        content = _apply_suggestion_to_content(content, proposals)
+        from .proposals import draft_content
+
+        content = draft_content(old, path, content, proposals)
     with tempfile.TemporaryDirectory(prefix="eidolon-", dir=sessions()) as temp:
         draft = Path(temp) / ("draft" + link.suffix)
         draft.write_bytes(content.encode())

@@ -452,6 +452,10 @@ def serve():
             return []
         doc, a, item, var = at(params)
         definitions = isinstance(params, t.DefinitionParams)
+        if definitions and item and item.dependencies and item.ordinal in a.cfg.origins:
+            file, start, end = a.cfg.origins[item.ordinal]
+            source = doc_for(a.cfg, file)
+            return [t.Location(source.uri, span(source, start, end))]
         if definitions and item and item.category == "Source":
             return [
                 t.Location(Path(p).as_uri(), span(doc, 0, 0))
@@ -489,7 +493,10 @@ def serve():
             or name in cfg.variables
             or cfg.inactive
             or any(
-                s.setting == "pragma" or s.category == "Unknown" for s in cfg.settings
+                s.setting == "pragma"
+                or s.category == "Unknown"
+                or s.end_line != s.line_number
+                for s in cfg.settings
             )
         ):
             return

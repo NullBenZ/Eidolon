@@ -313,6 +313,7 @@ def read_journal():
     info = path.lstat()
     if (
         info.st_uid != os.geteuid()
+        or info.st_nlink != 1
         or info.st_mode & 0o077
         or not stat.S_ISREG(info.st_mode)
     ):
@@ -323,12 +324,17 @@ def read_journal():
 def validate_entries(entries):
     if not isinstance(entries, list) or not entries:
         raise ValueError("Invalid recovery record")
+    targets = set()
     for row in entries:
         if (
             not isinstance(row, dict)
             or not all(
                 isinstance(row.get(k), str) for k in ("target", "backup", "old", "new")
             )
+            or row["target"] in targets
+            or not all(re.fullmatch("[a-f0-9]{64}", row[key]) for key in ("old", "new"))
+            or Path(row["target"]).parent != Path(row["backup"]).parent
+            or row["backup"] == row["target"]
             or not Path(row["target"]).is_absolute()
             or not Path(row["backup"]).is_absolute()
             or not isinstance(row.get("staged"), list)
@@ -336,6 +342,7 @@ def validate_entries(entries):
             or any(type(n) is not int for n in row["staged"])
         ):
             raise ValueError("Invalid recovery entry")
+        targets.add(row["target"])
 
 
 def recover(reviewed):

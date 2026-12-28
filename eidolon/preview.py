@@ -10,7 +10,16 @@ from PIL import Image, ImageChops, ImageDraw, PngImagePlugin
 
 from . import nested, viewer, visual
 from .adapters.hyprland.comparator import compare_configs
-from .adapters.hyprland.geometry import AUTO, SPECIAL, mode, scale_value, screen
+from .adapters.hyprland.geometry import (
+    AUTO,
+    SPECIAL,
+    matching_outputs,
+    mode,
+    preview_size,
+    scale_value,
+    screen,
+    selected_mode,
+)
 from .paths import cache
 from .report import say
 from .scene import desktop, font, wallpaper
@@ -19,7 +28,23 @@ from .scene import desktop, font, wallpaper
 def screens(config, monitors):
     result = []
     outputs = [m for m in config.monitors if not m.overridden]
-    if any(m.name for m in outputs):
+    if monitors and outputs:
+        from dataclasses import replace
+
+        claimed = set()
+        expanded = []
+        for m in sorted(
+            outputs, key=lambda m: 2 if not m.name else int(m.name.startswith("desc:"))
+        ):
+            matches = matching_outputs(m.name, monitors)
+            if not matches and m.name:
+                expanded.append(m)
+            for output in matches:
+                if output.name not in claimed:
+                    claimed.add(output.name)
+                    expanded.append(replace(m, name=output.name))
+        outputs = expanded
+    elif any(m.name for m in outputs):
         outputs = [m for m in outputs if m.name]
     if len(outputs) > 12:
         raise ValueError("Preview supports up to 12 displays")
@@ -31,11 +56,8 @@ def screens(config, monitors):
         )
         res = m.resolution
         if res in SPECIAL:
-            res = (
-                target.active_mode.resolution
-                if target and target.active_mode
-                else "1600x900"
-            )
+            selected = selected_mode(target, res) if target else None
+            res = selected.resolution if selected else "1600x900"
 
         scale = "1" if m.scale == "auto" else m.scale
         pos = m.position
@@ -69,14 +91,7 @@ def screens(config, monitors):
                     ) / 2
             pos = f"{round(x)}x{round(y)}"
         item = screen(m.name, res, pos, scale)
-        if (
-            not item
-            or not 0.5 <= item.scale <= 4
-            or max(item.w, item.h) > 3840
-            or item.w * item.h > 5200000
-            or item.width * item.height > 8500000
-            or (mode(res)[2] or 0) > 1000
-        ):
+        if not item or not preview_size(res, scale):
             raise ValueError(
                 f"Invalid or excessive dimensions (max 3840 per side, 5.2 MP, scale 0.5–4) for monitor at {m.file}:{m.line_number}. Check mode, position and scale."
             )
@@ -170,6 +185,16 @@ def changes(cfg, prior):
     if visual.rules(cfg) != visual.rules(prior):
         keys.add("window rules")
     if prior:
+
+        def other_rules(c):
+            return [
+                (s.setting, s.effective, s.reason)
+                for s in c.settings
+                if s.category.startswith("Windowrule") and not visual.sample_rule(s)
+            ]
+
+        if other_rules(prior) != other_rules(cfg):
+            unsupported.add("other window rules")
         for change in compare_configs(prior, cfg, []):
             if change.category.startswith("Windowrule") and "window rules" in keys:
                 continue

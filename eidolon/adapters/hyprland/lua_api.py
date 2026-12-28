@@ -1,4 +1,4 @@
-"""Translate documented Hyprland registrations. Callbacks remain opaque."""
+"""Translate Hyprland registrations and describe potential callback effects."""
 
 import json
 
@@ -81,7 +81,7 @@ def config(e, values, prefix="", depth=0):
                 and (name.endswith("color") or ".col." in name)
             ):
                 value = f"0x{value:08x}"
-            e.add(
+            item = e.add(
                 f,
                 name,
                 scalar(value),
@@ -89,6 +89,8 @@ def config(e, values, prefix="", depth=0):
                 deps=deps,
                 data={"type": type(value).__name__},
             )
+            if key in values.origins:
+                e.p.config.origins[item.ordinal] = values.origins[key]
         except Dynamic as exc:
             e.p.config.effective.pop(name, None)
             e.p.config.locations.pop(name, None)
@@ -102,6 +104,44 @@ def combination(keys):
     return [" ".join(parts[:-1]), parts[-1]]
 
 
+def callback(e, fn):
+    """Collect syntactic call sites without executing handlers or guessing branch outcomes."""
+    from .lua import children, field, text
+
+    body = fn.body
+    e.budget.allocate(body.end_byte - body.start_byte)
+    calls = []
+    pending = children(body)
+    while pending:
+        n = pending.pop()
+        e.budget.tick()
+        if n.type in {"function_definition", "function_declaration"}:
+            continue
+        if n.type == "function_call":
+            callee = text(field(n, "name"))
+            if callee.startswith("hl.get_") or callee in {"hl.dispatch", "hl.exec_cmd"}:
+                site = {"line": n.start_point.row + 1, "call": callee}
+                if callee == "hl.dispatch":
+                    args = children(field(n, "arguments"))
+                    if len(args) == 1 and args[0].type == "function_call":
+                        name = text(field(args[0], "name")).removeprefix("hl.dsp.")
+                        if name in DISPATCHERS:
+                            site["dispatcher"] = name
+                            site["argument_expressions"] = [
+                                text(arg)
+                                for arg in children(field(args[0], "arguments"))
+                            ]
+                calls.append(site)
+        pending.extend(reversed(children(n)))
+    return {
+        "file": fn.file,
+        "line": body.start_point.row + 1,
+        "source": text(body),
+        "potential_calls": calls,
+        "runtime_verified": False,
+    }
+
+
 def binding(e, node, args):
     keys = combination(args[0])
     opts = table(args[2]) if len(args) > 2 else Table()
@@ -109,6 +149,9 @@ def binding(e, node, args):
         raise Dynamic("Binding flags must be boolean")
     variant = "bind" + "".join(flag for k, flag in FLAGS.items() if opts.get(k))
     desc = opts.get("description", opts.get("desc", ""))
+    if not isinstance(desc, str):
+        e.add(node, problem="Expected binding description string")
+        return
     reason = ""
     extra = opts.keys() - FLAGS.keys() - {"description", "desc"}
     if extra:
@@ -117,6 +160,9 @@ def binding(e, node, args):
     if isinstance(action, Dispatcher):
         name = action.name
         if name in {"exec_cmd", "exec_raw"}:
+            if action.args and not isinstance(action.args[0], (str, Unknown)):
+                e.add(node, problem="Expected a command string")
+                return
             try:
                 command = scalar(action.args[0]) if action.args else ""
             except Dynamic as exc:
@@ -151,13 +197,8 @@ def binding(e, node, args):
         data={"flags": plain(opts, e.budget)},
     )
     if isinstance(action, Function):
-        e.budget.allocate(action.body.end_byte - action.body.start_byte)
         item.data["registered"] = True
-        item.data["callback"] = {
-            "file": action.file,
-            "line": action.body.start_point.row + 1,
-            "source": action.body.text.decode(),
-        }
+        item.data["callback"] = callback(e, action)
     if item.category == "Keybind":
         item.description = scalar(desc)
         item.arg = command
@@ -222,7 +263,7 @@ def registration(e, node, name, args):
     elif name == "hl.on" and len(args) >= 2:
         event = scalar(args[0])
         startup = event == "hyprland.start" and isinstance(args[1], Function)
-        e.add(
+        item = e.add(
             node,
             "event",
             event,
@@ -233,11 +274,24 @@ def registration(e, node, name, args):
                 )
             },
         )
+        if isinstance(args[1], Function):
+            item.data["callback"] = callback(e, args[1])
+        else:
+            item.problem = "Expected an event handler function"
         if startup:
             e.invoke(args[1], [], True)
         return SymbolicHandle
     elif name == "hl.monitor":
         opts = plain(table(args[0]), e.budget)
+        if (
+            not isinstance(opts["output"], str)
+            or type(opts.get("disabled", False)) is not bool
+        ):
+            e.add(node, problem="Expected string output and boolean disabled")
+            return
+        for key in ("reserved", "reserved_area"):
+            if isinstance(opts.get(key), dict):
+                opts[key] = " ".join(scalar(v) for v in table(args[0][key]).array())
         v = [scalar(opts.pop("output"))]
         if opts.pop("disabled", False) is True:
             v.append("disable")
@@ -255,6 +309,8 @@ def registration(e, node, name, args):
         )
     elif name == "hl.curve" and len(args) == 2:
         opts = table(args[1])
+        if opts.get("type", "bezier") not in {"spring", "bezier"}:
+            raise Dynamic("Unsupported curve type")
         if opts.get("type") == "spring":
             e.add(
                 node,
@@ -293,13 +349,15 @@ def registration(e, node, name, args):
     elif name == "hl.gesture" and isinstance(args[0].get("action"), Function):
         spec = {k: plain(v, e.budget) for k, v in args[0].items() if k != "action"}
         spec["action"] = "callback"
-        e.add(
+        item = e.add(
             node,
             "gesture",
             json.dumps(spec),
             data=spec,
             reason="Gesture callback requires runtime state",
         )
+        item.data["registered"] = True
+        item.data["callback"] = callback(e, args[0]["action"])
         return SymbolicHandle
     elif name in RULES:
         try:

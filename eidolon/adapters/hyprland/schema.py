@@ -61,7 +61,9 @@ def schema(version="", runtime=None, *, legacy=False):
 
     legacy = legacy or version.startswith("0.54.")
     offline = bundled(legacy)
-    local = {} if legacy else installed_types()
+    local = (
+        {} if legacy or version and version != offline["version"] else installed_types()
+    )
     use_fallback = legacy or not version or version == offline["version"]
     if legacy and not version.startswith("0.54."):
         runtime = None
@@ -74,7 +76,8 @@ def schema(version="", runtime=None, *, legacy=False):
     types = {**(offline["types"] if use_fallback else {}), **local}
     options = {}
     for key in types.keys() | live.keys():
-        metadata = live.get(key, offline["bounds"].get(key, {}) if use_fallback else {})
+        metadata = dict(offline["bounds"].get(key, {}) if use_fallback else {})
+        metadata.update(live.get(key, {}))
         opts = metadata.get("map") or []
         choices = {
             k: v for row in opts if isinstance(row, dict) for k, v in row.items()
@@ -155,3 +158,15 @@ def current():
         details = machine.query("descriptions")
         return version["version"], details if isinstance(details, list) else None
     return "", None
+
+
+def availability(key, cfg):
+    if key.startswith("plugin."):
+        return "plugin"
+    if key in cfg.options:
+        return "supported"
+    if cfg.schema_reference == "0.54.0" and key in bundled()["types"]:
+        return "only in newer snapshot"
+    if cfg.schema_reference == "0.57.2" and key in bundled(True)["types"]:
+        return "only in older snapshot"
+    return "unknown"

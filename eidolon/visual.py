@@ -119,16 +119,32 @@ def window_rule(value):
             return f'hl.window_rule({{match={{title="^{title}$"}},{key}={int(n)}}})'
 
 
+def sample_rule(item):
+    """Canonicalize the same tiny title/effect subset for both languages."""
+    if item.setting != "windowrule" or item.reason or item.unresolved or item.problem:
+        return None
+    value = item.effective
+    if item.data:
+        match = item.data.get("match")
+        if not isinstance(match, dict) or match.keys() != {"title"}:
+            return None
+        title = match["title"]
+        if not isinstance(title, str):
+            return None
+        if title.startswith("^") and title.endswith("$"):
+            title = title[1:-1]
+        keys = item.data.keys() - {"match"}
+        if len(keys) != 1 or not keys <= {"rounding", "border_size"}:
+            return None
+        key = next(iter(keys))
+        if type(item.data[key]) is not int:
+            return None
+        value = f"match:title {title}, {key} {item.data[key]}"
+    return value if window_rule(value) else None
+
+
 def rules(cfg):
-    return (
-        [
-            s.effective
-            for s in cfg.settings
-            if s.setting == "windowrule" and window_rule(s.effective)
-        ]
-        if cfg
-        else []
-    )
+    return [rule for s in cfg.settings if (rule := sample_rule(s))] if cfg else []
 
 
 def transform(m):
@@ -196,3 +212,58 @@ def motion(cfg):
                 extra += f',style="{style}"'
         lines.append(f'hl.animation({{leaf="{leaf}",enabled={on}{extra}}})')
     return "\n".join(lines)
+
+
+def capability(item):
+    """Per-value support. A supported input still needs a working backend."""
+    key = item.setting
+    if key in NESTED:
+        if item.reason or item.unresolved:
+            return "unresolved"
+        try:
+            literal(key, item.effective)
+        except ValueError:
+            return "unsupported"
+        return "native+simulation" if key in SIMULATED else "native"
+    if item.category == "Monitor":
+        from .adapters.hyprland.geometry import AUTO, POSITION, SPECIAL, preview_size
+
+        if item.extras and not re.fullmatch(
+            r"transform[,=][0-7]", ",".join(item.extras)
+        ):
+            return "unsupported"
+        if item.reason or item.unresolved:
+            return "unresolved"
+        if item.resolution in SPECIAL or item.scale == "auto":
+            return "hardware-dependent"
+        if preview_size(item.resolution, item.scale) and (
+            item.position in AUTO or POSITION.fullmatch(item.position)
+        ):
+            return "virtual layout"
+        return "unsupported"
+    if item.category in {"Animation", "Bezier", "Spring", "Animations"}:
+        return "animation"
+    if item.category in {"Windowrule", "Layerrule", "Workspace", "Workspacerule"}:
+        return "native" if sample_rule(item) else "runtime rule"
+    if (
+        key in UNSUPPORTED
+        or key.startswith(
+            (
+                "decoration.",
+                "group.",
+                "general.col.",
+                "cursor.",
+                "dwindle.",
+                "master.",
+                "scrolling.",
+            )
+        )
+        or key
+        in {
+            "misc.background_color",
+            "misc.disable_hyprland_logo",
+            "misc.force_default_wallpaper",
+        }
+    ):
+        return "unsupported"
+    return "nonvisual"

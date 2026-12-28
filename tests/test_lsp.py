@@ -377,3 +377,24 @@ def test_watched_dependency_and_buffer_close(client, tmp_path):
     client.send("textDocument/didClose", {"textDocument": child_doc})
     assert any(i["code"] == "HYP-VALUE" for i in client.diagnostics(uri, 1))
     assert child.read_text() == "$gap=-1\n"
+
+
+def test_lua_literal_definition(client, tmp_path):
+    module = tmp_path / "sizes.lua"
+    module.write_text('return {label="🌙", gap=12}\n')
+    root = tmp_path / "hyprland.lua"
+    doc = {"uri": root.as_uri()}
+    text = 'local style=require("sizes")\nhl.config{general={gaps_in=style.gap}}\n'
+    client.send(
+        "textDocument/didOpen",
+        {"textDocument": dict(doc, languageId="lua", version=1, text=text)},
+    )
+    pos = {"textDocument": doc, "position": {"line": 1, "character": 31}}
+    definition = client.ask("textDocument/definition", pos)
+    assert definition[0]["uri"] == module.as_uri()
+    prefix = module.read_text().split("12")[0]
+    start = len(prefix.encode("utf-16-le")) // 2
+    assert definition[0]["range"] == {
+        "start": {"line": 0, "character": start},
+        "end": {"line": 0, "character": start + 2},
+    }

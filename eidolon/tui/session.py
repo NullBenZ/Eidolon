@@ -16,7 +16,7 @@ from ..analysis import Analysis, analyze
 from ..diagnostics import redact, safe_text
 from ..diff import compute_diff
 from ..paths import cache, sessions
-from ..proposals import _apply_suggestion_to_content, _filter_suggested_lines, allowed
+from ..proposals import _filter_suggested_lines, allowed, draft_content
 from ..settings import editor_command
 
 __all__ = ["Analysis", "Draft", "analyze"]
@@ -222,7 +222,7 @@ def proposed(base, lines):
     root = base.cfg.root
     content = base.cfg.source_text[root]
     return Draft(
-        base, Path(root), _apply_suggestion_to_content(content, lines).encode()
+        base, Path(root), draft_content(base.cfg, Path(root), content, lines).encode()
     )
 
 
@@ -232,10 +232,6 @@ def suggest(base, settings, text):
     provider = ai.get_provider(settings)
     if not settings.enabled or not provider.is_configured:
         raise ValueError("AI unavailable. Try /model, /fix or /edit.")
-    if base.cfg.root.endswith(".lua"):
-        raise ValueError(
-            "AI proposals support Hyprlang only. Use /edit or set a literal locally."
-        )
     context = [
         f"{s.setting} = {s.effective}"
         for s in base.cfg.settings

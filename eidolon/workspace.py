@@ -265,6 +265,39 @@ class Workspace:
             edit = fixes.literal_change(item, f.data, value, cfg.options)
             self.save({f.real: edit.apply(f.data)}, revision, expected=(key, value))
 
+    def edit_literal(self, ordinal, field, value, revision, *, affected=()):
+        """Apply a reviewed source token only to a draft and re-evaluate its consumers."""
+        with self.lock:
+            self.check(revision)
+            current = self.analysis
+            name, fix = current.edits.change(ordinal, field, value, affected=affected)
+            path = Path(current.cfg.files[name][0])
+            data = fix.apply(self.files[path].data)
+            if data == self.files[path].data:
+                return
+            proposed = self.parse({**self.read(), path: data})
+            if any(
+                f.severity == "ERROR"
+                for f in review_changes(
+                    current.cfg, proposed.cfg, current.raw, proposed.raw
+                )[1]
+            ):
+                raise ValueError("Literal edit introduced an error")
+            if current.cfg.settings[ordinal].category != "Source":
+                if current.cfg.graph != proposed.cfg.graph or len(
+                    current.cfg.settings
+                ) != len(proposed.cfg.settings):
+                    raise ValueError("Edit changes the configuration graph")
+                changed = [
+                    b.ordinal
+                    for a, b in zip(current.cfg.settings, proposed.cfg.settings)
+                    if (a.setting, a.effective, a.reason, a.overridden)
+                    != (b.setting, b.effective, b.reason, b.overridden)
+                ]
+                if set(changed) - {ordinal, *affected}:
+                    raise ValueError(f"Review affected declarations {changed}")
+            self.save({path: data}, revision)
+
     def review(self):
         with self.lock:
             # Review still works after an original changes. Commit rechecks

@@ -6,12 +6,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from time import perf_counter
 
-from .adapters.hyprland import machine, run_checks, schema
+from .adapters.hyprland import machine, schema
 from .adapters.hyprland.comparator import compact
 from .adapters.hyprland.loader import load_config
-from .adapters.hyprland.models import normalize_mods
-from .adapters.hyprland.values import color, number
-from .report import compact_path, say
+from .report import compact_path, say, unique
+from .visual import capability
+
+COMPLEX_VALUE = re.compile(r"""[\\'"{}$]""")
 
 METRICS = (
     "total",
@@ -28,44 +29,116 @@ METRICS = (
     "unknown",
     "unsupported",
     "unresolved_dependencies",
+    "effective",
+    "directly_editable",
+    "indirectly_editable",
+    "manually_editable",
+    "correctable",
+    "previewable",
+    "bindings",
+    "effective_bindings",
 )
 NOTE = "Counts cover encountered records including variables, repeated declarations and unsupported statements. Synthetic monitor summaries are excluded. Dynamic output totals are unknown. Validation counts include failed checks."
 
 
-def measure(cfg, findings):
-    indexed = defaultdict(list)
+def measure(cfg, findings, *, analysis=None):
+    from .edits import EditIndex
+
+    # A single plain Hyprlang assignment has one unambiguous RHS. Avoid
+    # building a token map if the report only needs a yes/no answer.
+    simple = (
+        not cfg.sources
+        and not cfg.root.endswith(".lua")
+        and all(
+            s.category != "Unknown"
+            and not s.dependencies
+            and not s.reason
+            and not s.problem
+            and not s.scope
+            and not s.derived
+            and s.file in cfg.source_text
+            and s.start_byte is not None
+            and s.end_line == s.line_number
+            and s.value
+            and s.raw_line.endswith(s.value)
+            and s.category not in {"Pragma", "Probe", "Iteration"}
+            and not COMPLEX_VALUE.search(s.value)
+            and (s.category in {"Variable", "Keybind"} or "," not in s.value)
+            and "=" in s.raw_line
+            for s in cfg.settings
+        )
+    )
+    edits = None if simple else (analysis.edits if analysis else EditIndex(cfg))
+    correctable = set()
+    candidates = set()
+    checked = set()
+    incomplete = set()
+    uncertainty = defaultdict(list)
     for f in findings:
-        indexed[f.ordinal].append(f)
+        if f.severity == "ERROR" or f.rule_id in {"HYP-OPTION", "HYP-003"}:
+            candidates.add(f.ordinal)
+        if f.label == "UNKNOWN":
+            uncertainty[f.ordinal].append(f.evidence)
+        elif f.rule_id not in {"HYP-OVERRIDE", "HYP-001", "HYP-OFF"}:
+            checked.add(f.ordinal)
+            if f.rule_id == "HYP-PART":
+                incomplete.add(f.ordinal)
+    if analysis and candidates:
+        try:
+            from bisect import bisect_right
+
+            positions = defaultdict(list)
+            for path, fix in analysis.choices(cfg):
+                positions[str(path)].append(fix.start)
+            for offsets in positions.values():
+                offsets.sort()
+            for record in cfg.settings:
+                if (
+                    record.ordinal in candidates
+                    and record.file in positions
+                    and record.start_byte is not None
+                ):
+                    offsets = positions[record.file]
+                    i = bisect_right(offsets, record.end_byte - 1)
+                    if i and offsets[i - 1] >= record.start_byte:
+                        correctable.add(record.ordinal)
+        except (OSError, ValueError):
+            pass
     rows = defaultdict(lambda: dict.fromkeys(METRICS, 0))
     details = []
     failed = set()
-    texts, trees = {}, {}
+    statuses = {}
     for s in cfg.settings:
         if s.derived:
             continue
-        checks = indexed[s.ordinal]
         recognized = s.category != "Unknown"
         resolved = recognized and not (s.reason or s.problem or s.unresolved)
         if s.problem and s.category != "Source":
             failed.add(s.file)
-        unknowns = [f.evidence for f in checks if f.label == "UNKNOWN"]
-        checked = any(
-            f.rule_id not in {"HYP-OVERRIDE", "HYP-001", "HYP-OFF"}
-            and f.label != "UNKNOWN"
-            for f in checks
-        )
-        partial = checked and (
-            bool(unknowns)
-            or any(f.rule_id == "HYP-PART" for f in checks)
-            or s.category in {"Keybind", "Startup", "Monitor"}
-        )
-        status = "partial" if partial else "validated" if checked else "unknown"
+        unknowns = uncertainty.get(s.ordinal)
+        if s.ordinal not in checked:
+            status = "unknown"
+        elif (
+            unknowns
+            or s.ordinal in incomplete
+            or s.category in {"Startup", "Monitor"}
+            or s.category == "Keybind"
+            and s.dispatcher in {"exec", "execr"}
+        ):
+            status = "partial"
+        else:
+            status = "validated"
         row = rows[s.category]
         row["total"] += 1
         row["parsed"] += int(not s.problem or s.category == "Source" and bool(s.path))
-        if s.data.get("registered"):
+        if s.data.get("registered") and s.category in {"Keybind", "Event", "Gesture"}:
             row["registrations"] += 1
-        if s.reason or s.unresolved:
+        if (
+            s.reason
+            or s.unresolved
+            or s.category in {"Startup", "Keybind", "Event", "Gesture", "Monitor"}
+            and unknowns
+        ):
             row["runtime_effects_unknown"] += 1
         if resolved and not s.overridden:
             option = cfg.options.get(s.setting)
@@ -74,19 +147,34 @@ def measure(cfg, findings):
                 and option.get("type") in {"integer", "number", "string", "boolean"}
             ):
                 row["runtime_candidates"] += 1
-            visual = option and option.get("preview")
-            if visual:
+            row["effective"] += 1
+        if s.category == "Keybind":
+            row["bindings"] += 1
+            if not s.overridden:
+                row["effective_bindings"] += 1
+        row["manually_editable"] += int(s.file in cfg.source_text)
+        if s.ordinal in correctable:
+            row["correctable"] += 1
+        if simple:
+            row["directly_editable"] += 1
+            row["editable"] += 1
+        else:
+            targets = edits.targets.get(s.ordinal)
+            if targets:
+                indirect = all(t.indirect for t in targets.values())
+                row["indirectly_editable" if indirect else "directly_editable"] += 1
+                row["editable"] += int(not indirect)
+        if s.category not in {"Variable", "Keybind", "Source", "Startup"}:
+            visual = capability(s)
+            if visual != "nonvisual":
                 row["visual"] += 1
-            if visual and not s.dependencies and s.start_byte is not None:
-                from .fixes import literal_change
-
-                try:
-                    if s.file not in texts:
-                        texts[s.file] = cfg.source_text[s.file].encode()
-                    literal_change(s, texts[s.file], s.value, cfg.options, trees=trees)
-                    row["editable"] += 1
-                except (KeyError, ValueError):
-                    pass
+                if (
+                    not s.overridden
+                    and resolved
+                    and visual in {"native", "native+simulation", "virtual layout"}
+                ):
+                    row["previewable"] += 1
+        statuses[s.ordinal] = status
         row["recognized"] += int(recognized)
         row["resolved"] += int(resolved)
         row["unsupported"] += int(not recognized)
@@ -116,17 +204,41 @@ def measure(cfg, findings):
             )
     labels = Counter()
     severities = Counter()
-    for finding in compact(findings):
+    for finding in analysis.findings if analysis else compact(findings):
         labels[finding.label.value] += 1
         severities[finding.severity.value] += 1
     totals = {k: sum(r[k] for r in rows.values()) for k in METRICS}
+    missing = [
+        s
+        for s in cfg.sources
+        if s.problem in {"Missing source", "Module not found locally"}
+    ]
+    literal_missing = set()
+    for s in missing:
+        if s.setting == "require" or any(ch in s.path for ch in "*?["):
+            continue
+        path = Path(s.path)
+        if not s.file.endswith(".lua"):
+            path = path.expanduser()
+        literal_missing.add(str((Path(s.file).parent / path).absolute()))
     return {
         "root": cfg.root,
+        "missing_sources": len(missing),
+        "missing_paths": sorted(literal_missing),
+        "diagnostic_count": sum(labels.values()),
+        "unique_unknown_findings": sum(
+            1 for _ in unique(f for f in findings if f.label == "UNKNOWN")
+        )
+        if labels.get("UNKNOWN")
+        else 0,
+        "validation_by_ordinal": statuses,
         "format": "Lua" if cfg.root.endswith(".lua") else "Hyprlang",
         "hyprland_version": cfg.schema_version or None,
         "schema_reference": cfg.schema_reference,
         "files_discovered": len(
-            set(cfg.files) | {p for s in cfg.sources for p in s.targets}
+            set(cfg.files)
+            | literal_missing
+            | {p for s in cfg.sources for p in s.targets}
         ),
         "files_read": len(cfg.files),
         "files_without_syntax_errors": len(set(cfg.files) - failed),
@@ -143,104 +255,14 @@ def measure(cfg, findings):
 
 
 def compare_live(cfg, descriptions):
+    from .adapters.hyprland import runtime
+
     binds = machine.query("binds")
     result = {}
     if isinstance(binds, list):
-        bits = {
-            "shift": 1,
-            "caps": 2,
-            "ctrl": 4,
-            "alt": 8,
-            "mod2": 16,
-            "mod3": 32,
-            "super": 64,
-            "mod5": 128,
-        }
-        static = Counter()
-        skipped = 0
-        for b in cfg.binds:
-            if b.overridden:
-                continue
-            mods = normalize_mods(b.mods).split()
-            if any(mod not in bits for mod in mods):
-                skipped += 1
-                continue
-            static[
-                (
-                    b.submap,
-                    sum(bits[m] for m in mods),
-                    b.key.lower(),
-                    "r" in b.variant[4:],
-                )
-            ] += 1
-        live = Counter(
-            (
-                b.get("submap", ""),
-                b.get("modmask", 0),
-                (
-                    "code:" + str(b["keycode"])
-                    if b.get("keycode")
-                    else str(b.get("key", "")).lower()
-                ),
-                bool(b.get("release")),
-            )
-            for b in binds
-            if isinstance(b, dict)
-        )
-        result["bindings"] = {
-            "live": len(binds),
-            "static_effective": sum(static.values()) + skipped,
-            "matched": (live & static).total(),
-            "uncompared": skipped,
-            "live_only": list((live - static).elements()),
-            "static_only": list((static - live).elements()),
-            "identity": "submap, modifier mask, key, release. Actions not compared.",
-        }
+        result["bindings"] = runtime.bindings(cfg, binds)
     if isinstance(descriptions, list):
-        compared = 0
-        different = []
-        for d in descriptions:
-            if not isinstance(d, dict):
-                continue
-            key = str(d.get("name", "")).replace(":", ".")
-            value = cfg.effective.get(key)
-            current = d.get("current")
-            if value is None or current is None or key.startswith("plugin."):
-                continue
-            if isinstance(current, bool) and value.lower() in {
-                "true",
-                "yes",
-                "on",
-                "1",
-                "false",
-                "no",
-                "off",
-                "0",
-            }:
-                equal = current == (value.lower() in {"true", "yes", "on", "1"})
-            elif type(current) in (float, int) and number(value) is not None:
-                equal = abs(number(value) - current) < 1e-5
-            elif (
-                isinstance(current, str)
-                and re.fullmatch("[a-fA-F0-9]{8}", current)
-                and color(value)
-            ):
-                equal = color(value).lower() == color("0x" + current).lower()
-            elif (
-                isinstance(current, str)
-                and cfg.options.get(key, {}).get("type") == "string"
-            ):
-                equal = value == current
-            else:
-                continue
-            compared += 1
-            if not equal:
-                different.append(key)
-        result["options"] = {
-            "described": len(descriptions),
-            "comparable": compared,
-            "different": different,
-        }
+        result["options"] = runtime.options(cfg, descriptions)
     return result or {"status": "IPC unavailable"}
 
 
@@ -249,8 +271,9 @@ def report(args):
     cfg = load_config(args.path, args.root)
     version, descriptions = schema.current()
     schema.attach(cfg, version, descriptions)
-    findings = run_checks(cfg, Path(cfg.root).parent, machine.monitors())
-    data = measure(cfg, findings)
+    from .analysis import Analysis
+
+    data = Analysis(cfg, machine.monitors()).coverage
     watched = machine.watched([Path(cfg.root)])
     data["watched_by_session"] = True if watched else None
     if args.live:
@@ -273,7 +296,7 @@ def report(args):
     )
     for category, row in [*sorted(data["categories"].items()), ("All", data["totals"])]:
         say(
-            f"{category[:17]:17} {row['total']:6} {row['recognized']:8} {row['resolved']:8} {row['validated']:9} {row['partial']:9} {row['unknown']:9}"
+            f"{category[:17]:17} {row['total']:6} {row['parsed']:8} {row['resolved']:8} {row['validated']:9} {row['partial']:9} {row['unknown']:9}"
         )
     say(
         f"Unsupported · {data['totals']['unsupported']}   Unresolved dependencies · {data['totals']['unresolved_dependencies']}   {data['elapsed_ms']} ms"
@@ -283,8 +306,38 @@ def report(args):
             f"{key.replace('_', ' ')} {data['totals'][key]}" for key in METRICS[1:7]
         )
     )
+    say(
+        " · ".join(
+            f"{key.replace('_', ' ')} {data['totals'][key]}"
+            for key in (
+                "recognized",
+                "indirectly_editable",
+                "correctable",
+                "previewable",
+            )
+        )
+    )
     if args.live:
-        say(json.dumps(data["live"]))
+        live = data["live"]
+        if "status" in live:
+            say(live["status"])
+        if "bindings" in live:
+            b = live["bindings"]
+            say(
+                f"Bindings · {b['matched']} identities matched · {b['actions_matched']} actions matched · {b['actions_different']} different · {b['actions_unobservable']} inconclusive"
+            )
+            for group in ("static_only", "live_only"):
+                for submap, mask, key, release in b[group]:
+                    say(
+                        f"{group} · {submap or 'default'} · mask {mask} · {key} · {'release' if release else 'press'}"
+                    )
+        if "options" in live:
+            o = live["options"]
+            say(
+                f"Options · {o['described']} described · {o['comparable']} comparable · {len(o['different'])} different"
+            )
+            for k in o["different"]:
+                say(k)
     if args.details or args.verbose:
         for d in data["details"]:
             say(

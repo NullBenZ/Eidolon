@@ -12,7 +12,9 @@ from .lua_values import (
     Budget,
     Dynamic,
     Function,
+    Handle,
     Limit,
+    Results,
     Symbol,
     Table,
     Unknown,
@@ -74,6 +76,7 @@ class Engine:
                 "tonumber",
                 "type",
                 "os",
+                "io",
                 "string",
                 "math",
                 "table",
@@ -93,6 +96,7 @@ class Evaluator:
         self.file = file
         self.deps = []
         self.startup = False
+        self.origin = None
 
     def add(
         self,
@@ -121,18 +125,39 @@ class Evaluator:
             span=(node.start_byte, node.end_byte, node.end_point.row + 1),
         )
 
-    def evaluate(self, node):
+    def expressions(self, nodes):
+        result = []
+        for index, expr in enumerate(nodes):
+            value = self.evaluate(expr, multiple=index == len(nodes) - 1)
+            if isinstance(value, Results):
+                result.extend(value)
+            else:
+                result.append(value)
+        return result
+
+    def evaluate(self, node, multiple=False):
         self.budget.tick()
         try:
+            self.origin = None
             value = self.expression(node)
+            if node.type not in (
+                "dot_index_expression",
+                "bracket_index_expression",
+                "identifier",
+            ):
+                self.origin = None
+            if isinstance(value, Results) and not multiple:
+                value = value[0] if value else None
         except (
             Dynamic,
+            OSError,
             ArithmeticError,
             IndexError,
             KeyError,
             TypeError,
             ValueError,
         ) as exc:
+            self.origin = None
             return Unknown(str(exc) or "Unsupported Lua expression")
         if isinstance(value, str):
             self.budget.allocate(len(value))
@@ -168,6 +193,8 @@ class Evaluator:
             value = self.env[name]
             if not isinstance(value, Symbol) and name != "package":
                 self.deps.append(name)
+                scope = next(m for m in self.env.maps if name in m)
+                self.origin = scope.get((name, "literal"))
             return value
         if t == "parenthesized_expression":
             return self.evaluate(children(node)[0])
@@ -176,7 +203,8 @@ class Evaluator:
         if t == "table_constructor":
             result = Table()
             index = 1
-            for f in children(node):
+            entries = children(node)
+            for i, f in enumerate(entries):
                 k = field(f, "name")
                 if not k:
                     key = index
@@ -188,7 +216,32 @@ class Evaluator:
                 if type(key) not in (str, int):
                     raise Dynamic("Unsupported table key")
                 start = len(self.deps)
-                value = self.evaluate(field(f, "value"))
+                expr = field(f, "value")
+                value = self.evaluate(expr, multiple=not k and i == len(entries) - 1)
+                if isinstance(value, Results):
+                    if len(result) + len(value) > 4096:
+                        raise Limit("Lua table size limit")
+                    deps = self.deps[start:]
+                    for offset, part in enumerate(value):
+                        n = key + offset
+                        result.origins.pop(n, None)
+                        if part is None:
+                            result.pop(n, None)
+                            result.fields.pop(n, None)
+                        else:
+                            result[n] = part
+                            result.fields[n] = (f, self.file, deps)
+                    continue
+                if len(result) >= 4096:
+                    raise Limit("Lua table size limit")
+                result.origins.pop(key, None)
+                if self.origin:
+                    result.origins[key] = self.origin
+                elif expr.type in {"string", "number", "true", "false"}:
+                    result.origins[key] = (self.file, expr.start_byte, expr.end_byte)
+                if value is None:
+                    result.pop(key, None)
+                    continue
                 result[key] = value
                 result.fields[key] = (f, self.file, self.deps[start:])
             return result
@@ -206,6 +259,7 @@ class Evaluator:
             self.deps[start:] = [dependency]
             if key in base.fields:
                 self.deps.extend(base.fields[key][2][:32])
+            self.origin = base.origins.get(key)
             if key not in base:
                 return None
             return base[key]
@@ -234,8 +288,39 @@ class Evaluator:
                 return a if truth(a) else self.evaluate(right)
             return binary(op, a, self.evaluate(right))
         if t == "function_call":
-            func = known(self.evaluate(field(node, "name")))
-            args = [self.evaluate(n) for n in children(field(node, "arguments"))]
+            callee = field(node, "name")
+            if callee.type == "function_call" and not children(
+                field(node, "arguments")
+            ):
+                constructor = field(callee, "name")
+                if constructor.type == "identifier" and self.env.get(
+                    text(constructor)
+                ) == Symbol("loadfile"):
+                    args = self.expressions(children(field(callee, "arguments")))
+                    return self.call(node, "dofile", args)
+                func = known(self.evaluate(callee))
+                if isinstance(func, Function):
+                    return self.invoke(func, [])
+                raise Dynamic("Unresolved function")
+            if callee.type == "method_index_expression":
+                handle = known(self.evaluate(field(callee, "table")))
+                method = text(field(callee, "method"))
+                args = self.expressions(children(field(node, "arguments")))
+                if isinstance(handle, Handle) and not handle.closed:
+                    if method == "close" and not args:
+                        handle.closed = True
+                        return True
+                    if (
+                        method == "read"
+                        and args in (["*a"], ["a"])
+                        and handle.contents is not None
+                    ):
+                        result = handle.contents
+                        handle.contents = ""
+                        return result
+                raise Dynamic("Unsupported method or unreadable configuration source")
+            func = known(self.evaluate(callee))
+            args = self.expressions(children(field(node, "arguments")))
             if isinstance(func, Function):
                 return self.invoke(func, args)
             if not isinstance(func, Symbol):
@@ -260,10 +345,29 @@ class Evaluator:
             return result.args[0]
         finally:
             self.budget.depth -= 1
+        return Results()
 
     def call(self, node, name, args):
         from .lua_api import registration
 
+        if name in {
+            "hl.get_active_window",
+            "hl.get_active_monitor",
+            "hl.get_active_workspace",
+        }:
+            raise Dynamic("Runtime snapshot required for " + name)
+        if name == "io.open":
+            if (
+                len(args) not in (1, 2)
+                or not isinstance(args[0], str)
+                or len(args) == 2
+                and args[1] not in ("r", "rb")
+                or not self.p.probe
+            ):
+                raise Dynamic("Only read-only configuration probes supported")
+            exists, content = self.p.probe(args[0])
+            self.add(node, "io.open", args[0], data={"exists": exists})
+            return Handle(content) if exists else None
         if name.startswith("hl."):
             return registration(self, node, name, args)
         if name in ("require", "dofile", "loadfile"):
@@ -275,6 +379,22 @@ class Evaluator:
             return Unknown(src.problem or src.reason or "Unresolved module")
         if name == "os.getenv" and args == ["HOME"]:
             return str(Path.home())
+        if name in ("math.min", "math.max") and args:
+            return (min if name == "math.min" else max)(map(numeric, args))
+        if (
+            name == "string.sub"
+            and len(args) in (2, 3)
+            and isinstance(args[0], str)
+            and args[0].isascii()
+            and all(type(i) is int for i in args[1:])
+        ):
+            val, start, *end = args
+            last = end[0] if end else -1
+            return val[
+                start - 1 if start > 0 else start : max(0, len(val) + last + 1)
+                if last < 0
+                else last
+            ]
         if name in ("math.floor", "math.ceil", "math.abs"):
             import math
 
@@ -295,7 +415,16 @@ class Evaluator:
         if name == "tostring":
             return "nil" if args[0] is None else scalar(args[0])
         if name == "tonumber":
-            return numeric(float(scalar(args[0])))
+            if len(args) != 1:
+                raise Dynamic("Custom numeric base")
+            raw = scalar(args[0]).strip()
+            if re.fullmatch(r"[+-]?[0-9]{1,18}", raw):
+                return numeric(int(raw))
+            if not re.fullmatch(
+                r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", raw
+            ):
+                return None
+            return numeric(float(raw))
         if (
             name in ("string.lower", "string.upper")
             and isinstance(args[0], str)
@@ -343,13 +472,15 @@ class Evaluator:
             target = args[0]
             if len(target) >= 4096:
                 raise Limit("Lua table growth limit")
-            index = len(target) + 1
+            index = len(target.array()) + 1
+            if args[1] is None:
+                return None
             target[index] = args[1]
             target.fields[index] = (node, self.file, list(self.deps))
             return None
         raise Dynamic("Runtime call " + name[:100])
 
-    def assign(self, target, value, local=False):
+    def assign(self, target, value, local=False, origin=None):
         if target.type == "identifier":
             name = text(target)
             if local and name in self.env.maps[0]:
@@ -361,6 +492,10 @@ class Evaluator:
                 if local
                 else next((m for m in self.env.maps if name in m), self.engine.globals)
             )
+            if origin:
+                scope[(name, "literal")] = origin
+            else:
+                scope.pop((name, "literal"), None)
             scope[name] = value
             return
         if target.type not in ("dot_index_expression", "bracket_index_expression"):
@@ -369,10 +504,17 @@ class Evaluator:
         key = self.key(target)
         if not isinstance(obj, Table) or type(key) not in (int, str):
             raise Dynamic("Dynamic table update")
-        if obj is self.engine.globals["package"] and key == "path":
+        if obj is self.engine.globals.get("package") and key == "path":
             self.p.search = scalar(value).split(";")[:32]
         if len(obj) >= 4096 and key not in obj:
             raise Limit("Lua table growth limit")
+        obj.origins.pop(key, None)
+        if value is None:
+            obj.pop(key, None)
+            obj.fields.pop(key, None)
+            return
+        if origin:
+            obj.origins[key] = origin
         obj[key] = value
         obj.fields[key] = (target, self.file, list(self.deps))
 
@@ -383,6 +525,48 @@ class Evaluator:
             self.block(body)
         finally:
             self.env = old
+
+    def independent_copy(self, body, names, source):
+        """Prove dst[k] = v writes distinct keys and never mutates the iterator."""
+        if (
+            not body
+            or len(names) != 2
+            or len(set(names)) != 2
+            or len(children(body)) != 1
+        ):
+            return False
+        stmt = children(body)[0]
+        if stmt.type == "function_call" and text(field(stmt, "name")) == "hl.bind":
+            args = children(field(stmt, "arguments"))
+            # Only a directly keyed, already constructed action. No body mutations.
+            return (
+                self.env.get("hl") == Symbol("hl")
+                and [text(a) for a in args] == names
+                and all(
+                    isinstance(key, str) and "+" not in key and key.isalnum()
+                    for key in source
+                )
+                and len({key.lower() for key in source}) == len(source)
+            )
+        if stmt.type != "assignment_statement":
+            return False
+        left, right = map(children, children(stmt))
+        if (
+            len(left) != 1
+            or len(right) != 1
+            or left[0].type != "bracket_index_expression"
+        ):
+            return False
+        base = field(left[0], "table")
+        target = self.env.get(text(base))
+        return (
+            base.type == "identifier"
+            and text(base) not in names
+            and isinstance(target, Table)
+            and target is not source
+            and text(field(left[0], "field")) == names[0]
+            and text(right[0]) == names[1]
+        )
 
     def loop(self, node):
         clause = field(node, "clause")
@@ -415,8 +599,11 @@ class Evaluator:
                 or func.name not in ("ipairs", "pairs")
             ):
                 raise Dynamic("Dynamic iterator")
-            if func.name == "pairs" and len(tab) > 1:
-                self.add(node, reason="pairs traversal order is runtime-dependent")
+            copying = func.name == "pairs" and self.independent_copy(body, names, tab)
+            if copying:
+                self.add(node, "pairs", str(len(tab)), data={"order": "independent"})
+            if func.name == "pairs" and len(tab) > 1 and not copying:
+                raise Dynamic("pairs traversal order is runtime-dependent")
             items = (
                 list(tab.items())
                 if func.name == "pairs"
@@ -427,7 +614,10 @@ class Evaluator:
             raise Limit("Lua loop limit (512 iterations)")
         for row in rows:
             self.budget.tick()
-            self.scoped(body, dict(zip(names, row)))
+            scope = dict(zip(names, row))
+            if clause.type != "for_numeric_clause" and len(names) > 1:
+                scope[(names[1], "literal")] = tab.origins.get(row[0])
+            self.scoped(body, scope)
 
     def statement(self, node):
         t = node.type
@@ -436,7 +626,9 @@ class Evaluator:
             return
         if t == "return_statement":
             expr = children(node)
-            raise Return(self.evaluate(children(expr[0])[0]) if expr else None)
+            raise Return(
+                Results(self.expressions(children(expr[0]))) if expr else Results()
+            )
         if t == "function_declaration":
             self.assign(
                 field(node, "name"),
@@ -451,10 +643,17 @@ class Evaluator:
                     self.assign(k, None, True)
                 return
             left, right = children(stmt)
-            vals = [self.evaluate(k) for k in children(right)]
+            expressions = children(right)
+            vals = self.expressions(expressions)
+            origin = self.origin if len(expressions) == 1 else None
             for i, k in enumerate(children(left)):
                 v = vals[i] if i < len(vals) else None
-                self.assign(k, v, local)
+                if i < len(expressions):
+                    expr = expressions[i]
+                    if expr.type in {"string", "true", "false", "number"}:
+                        origin = (self.file, expr.start_byte, expr.end_byte)
+                self.assign(k, v, local, origin)
+                origin = None
                 if isinstance(v, Unknown):
                     if self.budget.depth:
                         raise Dynamic(v.reason)
@@ -552,7 +751,7 @@ def parse_lua(parser: Parser, data: bytes, file: str):
     try:
         evaluator.block(tree.root_node)
     except Return as ret:
-        result = ret.args[0]
+        result = ret.args[0][0] if ret.args[0] else None
         if isinstance(result, Unknown):
             evaluator.add(tree.root_node, reason=result.reason)
     except (RecursionError, Limit) as exc:

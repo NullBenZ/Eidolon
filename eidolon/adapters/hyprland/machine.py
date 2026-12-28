@@ -43,7 +43,10 @@ def monitors() -> list[MonitorInfo] | None:
                 )
             result.append(
                 MonitorInfo(
-                    name=m["name"], active_mode=active, available_modes=available
+                    name=m["name"],
+                    description=str(m.get("description", "")),
+                    active_mode=active,
+                    available_modes=available,
                 )
             )
         return result

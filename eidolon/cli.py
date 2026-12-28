@@ -21,9 +21,12 @@ def analyze(args):
         def record(item):
             return {name: getattr(item, name) for name in names(type(item))}
 
+        from .analysis import describe
+
         print(
             json.dumps(
                 {
+                    **(describe(analysis) if args.command == "analyze" else {}),
                     "root": cfg.root,
                     "files": list(cfg.files),
                     "includes": cfg.graph,

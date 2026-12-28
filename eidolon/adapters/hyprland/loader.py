@@ -1,6 +1,7 @@
 """Resolve source files without executing them. Overlay bytes are keyed by original canonical path."""
 
 import glob
+import os
 import re
 from itertools import islice
 from pathlib import Path
@@ -18,6 +19,7 @@ class Loader:
         self.root = root
         self.overlays = overlays
         self.parser = Parser(self.include)
+        self.parser.probe = self.probe
         self.cfg = self.parser.config
         self.cfg.root = str(root)
         self.stack: list[Path] = []
@@ -29,11 +31,42 @@ class Loader:
         self.count = 0
         self.size = 0
 
+    def probe(self, name):
+        """Model read-only opens in explicitly searched configuration directories."""
+        path = Path(name)
+        if not path.is_absolute() or path.suffix != ".lua" or len(name) > 4096:
+            raise ValueError("Only absolute Lua config file probes supported")
+        real = path.resolve()
+        allowed = self.boundary or self.root.resolve().parent
+        if not self.boundary and allowed.is_relative_to(config_home().resolve()):
+            allowed = config_home().resolve()
+        parents = {self.root.resolve().parent}
+        parents.update(
+            Path(p).parent.resolve() for p in self.parser.search if p.endswith("/?.lua")
+        )
+        if not real.is_relative_to(allowed) or not any(
+            real.is_relative_to(p) for p in parents
+        ):
+            raise ValueError("Probe outside configuration directories")
+        if len(self.cfg.probes) >= 256:
+            raise ValueError("File probe limit")
+        exists = real in self.overlays or real.is_file() and os.access(real, os.R_OK)
+        if not exists and (real.exists() or not os.access(real.parent, os.X_OK)):
+            raise ValueError("Cannot confirm file readability")
+        self.cfg.probes[name] = (str(real), exists)
+        # Never read new content for io.open. Only expose a previously loaded source.
+        return exists, self.cfg.source_text.get(name) if self.cfg.files.get(
+            name, ("",)
+        )[0] == str(real) else None
+
     def include(self, item: SourceDirective):
         if item.unresolved or not item.path:
             item.problem = "Unresolved or empty include"
             return
         try:
+            if "\0" in item.path:
+                item.problem = "Invalid source path"
+                return
             if item.setting in {"require", "dofile", "loadfile"}:
                 if item.setting == "require":
                     if not re.fullmatch(r"[\w-]+(?:[./][\w-]+)*", item.path):
@@ -135,6 +168,7 @@ class Loader:
             return self.cfg
         finally:
             # Both CLI loads and unsaved editor snapshots own their parser.
+            self.parser.probe = None
             self.parser.include = None
             self.parser.lua = None
 
@@ -159,6 +193,8 @@ class Loader:
             raise ValueError("Include size limit exceeded")
         self.cfg.graph.setdefault(str(path), [])
         self.stack.append(real)
+        prior = self.parser.chain
+        self.parser.chain = (*prior, str(path))
         try:
             if path.suffix == ".lua":
                 from .lua import parse_lua
@@ -167,6 +203,7 @@ class Loader:
             else:
                 self.parser.parse(data.decode(), str(path))
         finally:
+            self.parser.chain = prior
             self.stack.pop()
 
 
@@ -206,4 +243,9 @@ def load_config(
 
 
 def snapshot(cfg: HyprlandConfig):
-    return cfg.files, cfg.graph, [(s.file, s.path, s.problem) for s in cfg.sources]
+    return (
+        cfg.files,
+        cfg.graph,
+        cfg.probes,
+        [(s.file, s.path, s.problem) for s in cfg.sources],
+    )
