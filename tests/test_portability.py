@@ -159,3 +159,34 @@ def test_unsaved_images_removed(tmp_path, monkeypatch):
     f.write_text("monitor=,800x500,0x0,1")
     assert main(["preview", str(f), "--backend", "simulated"]) == 0
     assert not list(tmp_path.rglob("*.png"))
+
+
+def test_host_inventory_and_probe_are_independent(monkeypatch, tmp_path, capsys):
+    from eidolon import capabilities
+    from eidolon.tui import session
+
+    monkeypatch.delenv("HYPRLAND_INSTANCE_SIGNATURE", raising=False)
+    monkeypatch.setattr(nested, "missing", lambda: None)
+    monkeypatch.setattr(gpu, "active_devices", lambda: pytest.fail("unexpected IPC"))
+    path = "/dev/dri/renderD128"
+    node = gpu.GPU(path, problem="denied")
+    monkeypatch.setattr(gpu, "inspect", lambda *_: node)
+    monkeypatch.setattr(capabilities, "probe", lambda *_: pytest.fail("startup probe"))
+    assert "unavailable" in session.discover(tmp_path, "vi", path)[2]
+    node.problem = ""
+    assert "untested here" in session.discover(tmp_path, "vi", path)[2]
+
+    def fail(*_):
+        raise RuntimeError("synthetic render failed")
+
+    monkeypatch.setattr(capabilities, "inventory", lambda _: {"Preview": {}})
+    monkeypatch.setattr(gpu, "discover", lambda _: [node])
+    monkeypatch.setattr(capabilities, "probe", fail)
+    assert main(["doctor", "--preview", "--json"]) == 1
+    assert "Probe failed" in json.loads(capsys.readouterr().out)["Preview"]["Nested"]
+    monkeypatch.setattr(capabilities, "probe", lambda *_: None)
+    assert main(["doctor", "--preview", "--json"]) == 0
+    assert (
+        "COMPOSITOR RENDERED"
+        in json.loads(capsys.readouterr().out)["Preview"]["Nested"]
+    )

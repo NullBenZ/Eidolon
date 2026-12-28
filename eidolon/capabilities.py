@@ -105,6 +105,17 @@ def system_packages():
     return {}
 
 
+def render_node_problem(override):
+    """Check local device identity and access without IPC or compositor startup."""
+    try:
+        nodes = gpu.discover(override, prefer_active=False)
+    except ValueError as exc:
+        return str(exc)
+    if not any(not node.problem for node in nodes):
+        return nodes[0].problem if nodes else "No DRM render nodes"
+    return None
+
+
 def inventory(settings):
     version = machine.query("version") or {}
     outputs = machine.monitors()
@@ -172,7 +183,9 @@ def inventory(settings):
             "Clients": bindings,
             "Host": str(folder),
             "ABI": abi if not runtime else "unavailable",
-            "Nested": runtime or "not tested · use doctor --preview",
+            "Nested": runtime
+            or render_node_problem(settings.preview.gpu)
+            or "not tested · use doctor --preview",
             "Simulation (Pillow)": package("pillow"),
             **{n: tool(n) for n in ("bwrap", "grim", "kitten", "xdg-open")},
             "Kitty graphics": "detected"
@@ -205,13 +218,12 @@ def probe(device, timeout):
 def doctor(settings, test_preview=False, test_gpu=False, as_json=False, test_ai=False):
     report = inventory(settings)
     success = False
-    failures = []
+    probe_error = None
     if test_gpu or test_preview:
         nodes = gpu.discover(settings.preview.gpu)
         report["GPU"] = {n.path: asdict(n) for n in nodes}
         for n in nodes[:8]:
             if n.problem:
-                failures.append(n.problem)
                 continue
             try:
                 probe(n.path, min(10, settings.preview.timeout))
@@ -222,7 +234,7 @@ def doctor(settings, test_preview=False, test_gpu=False, as_json=False, test_ai=
                 subprocess.SubprocessError,
             ) as exc:
                 report["GPU"][n.path]["probe"] = str(exc)
-                failures.append(str(exc))
+                probe_error = str(exc)
             else:
                 report["GPU"][n.path]["probe"] = "COMPOSITOR RENDERED"
                 if not success:
@@ -231,10 +243,15 @@ def doctor(settings, test_preview=False, test_gpu=False, as_json=False, test_ai=
                 if not test_gpu:
                     break
         if not success:
-            report["Preview"]["Nested"] = "Unavailable · " + (
-                next(iter(failures), None)
-                or "No DRM render nodes. Use --backend simulated."
-            )
+            if probe_error is not None:
+                report["Preview"]["Nested"] = "Probe failed · " + probe_error
+            else:
+                reason = (
+                    nodes[0].problem
+                    if nodes
+                    else "No DRM render nodes. Use --backend simulated."
+                )
+                report["Preview"]["Nested"] = "Unavailable · " + reason
     failed = (test_preview or test_gpu) and not success
     if test_ai:
         from . import ai

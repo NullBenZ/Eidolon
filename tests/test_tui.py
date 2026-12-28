@@ -386,22 +386,22 @@ def test_ui_cancels_ai_result(root, monkeypatch):
     settings.ai.enabled = True
     settings.ai.provider = "ollama"
     settings.ai.model = "mock"
-    started = threading.Event()
+    started = asyncio.Event()
     finish = threading.Event()
 
-    def respond(*args):
-        started.set()
-        finish.wait(2)
-        return '{"lines":["general:gaps_out=14"]}'
-
-    monkeypatch.setattr(ai.AIProvider, "_request", respond)
-
     async def scenario(a, p):
+        loop = asyncio.get_running_loop()
+
+        def respond(*args):
+            loop.call_soon_threadsafe(started.set)
+            finish.wait(2)
+            return '{"lines":["general:gaps_out=14"]}'
+
+        monkeypatch.setattr(ai.AIProvider, "_request", respond)
         await send(a, p, "/suggest adjust gaps gently")
         assert not started.is_set()
         await p.press("down", "enter")
-        await p.pause(0.05)
-        assert started.is_set()
+        assert await asyncio.wait_for(started.wait(), 1)
         await p.press("ctrl+c")
         finish.set()
         await settle(a, p)
@@ -411,7 +411,15 @@ def test_ui_cancels_ai_result(root, monkeypatch):
     run(scenario, root, settings)
 
 
-def test_suspended_preview_cleanup(root, monkeypatch):
+@pytest.mark.parametrize(
+    "notes, status",
+    [
+        (["SIMULATED"], None),
+        (["COMPOSITOR RENDERED · PARTIAL"], "native host · rendered this session"),
+        (["Nested unavailable · test", "SIMULATED"], "last preview · simulation fallback"),
+    ],
+)
+def test_suspended_preview_cleanup(root, monkeypatch, notes, status):
     from eidolon import viewer
 
     cleared = []
@@ -422,12 +430,14 @@ def test_suspended_preview_cleanup(root, monkeypatch):
         "builtins.input", lambda _: (_ for _ in ()).throw(KeyboardInterrupt())
     )
     monkeypatch.setattr(
-        session, "render", lambda *_: (root.with_suffix(".png"), ["SIMULATED"])
+        session, "render", lambda *_: (root.with_suffix(".png"), notes)
     )
 
     async def scenario(a, p):
         monkeypatch.setattr(a, "suspend", contextlib.nullcontext)
+        previous = a.env[1]
         await send(a, p, "/preview")
+        assert a.env[1] == (status or previous)
         await p.press("enter")
         assert cleared == [23] and a.input.has_focus
 
@@ -589,8 +599,7 @@ def test_live_toggle_color_and_safe_discard(root):
     run(scenario, root, settings)
 
 
-def test_try_draft_and_rollback(tmp_path, monkeypatch):
-    monkeypatch.delenv("HYPRLAND_INSTANCE_SIGNATURE", raising=False)
+def test_try_draft_and_rollback(tmp_path, file_trial):
     target = tmp_path / "hyprland.conf"
     target.write_text("general:gaps_in=3\n")
 

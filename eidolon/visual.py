@@ -45,6 +45,12 @@ SIMULATED = NESTED - {
 UNSUPPORTED = {"general.gaps_workspaces", "animations.enabled"}
 
 
+def simulated(key, value):
+    return key in SIMULATED and (
+        key != "master.orientation" or value in {"left", "right"}
+    )
+
+
 def literal(key, value):
     if key == OFFSET and re.fullmatch(r"-?[0-9]{1,2} +-?[0-9]{1,2}", value):
         x, y = map(int, value.split())
@@ -131,8 +137,6 @@ def sample_rule(item):
         title = match["title"]
         if not isinstance(title, str):
             return None
-        if title.startswith("^") and title.endswith("$"):
-            title = title[1:-1]
         keys = item.data.keys() - {"match"}
         if len(keys) != 1 or not keys <= {"rounding", "border_size"}:
             return None
@@ -140,6 +144,7 @@ def sample_rule(item):
         if type(item.data[key]) is not int:
             return None
         value = f"match:title {title}, {key} {item.data[key]}"
+    value = re.sub(r"^(match:title\s+)\^(Workspace|Terminal|Files)\$", r"\1\2", value)
     return value if window_rule(value) else None
 
 
@@ -224,7 +229,7 @@ def capability(item):
             literal(key, item.effective)
         except ValueError:
             return "unsupported"
-        return "native+simulation" if key in SIMULATED else "native"
+        return "native+simulation" if simulated(key, item.effective) else "native"
     if item.category == "Monitor":
         from .adapters.hyprland.geometry import AUTO, POSITION, SPECIAL, preview_size
 

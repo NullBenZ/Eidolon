@@ -4,7 +4,9 @@ import json
 import re
 from collections import Counter, defaultdict
 
+from .dispatch import NO_ARGS
 from .models import normalize_mods
+from .rules import DISPATCHERS, LEGACY, REQUIRED
 from .values import BOOL, color, gradient, number
 
 BITS = {
@@ -25,23 +27,56 @@ FLAGS = {
     "transparent": "t",
     "ignore_mods": "i",
     "longPress": "o",
-    "catchall": "a",
+    "submap_universal": "u",
+    "catch_all": "catchall",
     "dont_inhibit": "p",
 }
 
 
-def action(name, arg):
-    if not name or name.lower() in {"callback", "lua", "function"} or arg is None:
+# 0.57.2 exposes the factory's leaf name and a Lua registry reference.
+# "move" can be a window, workspace or cursor operation. Never guess a namespace.
+LEAVES = Counter(k.rsplit(".", 1)[-1] for k in DISPATCHERS)
+NO_ARG_LEAVES = {
+    k.rsplit(".", 1)[-1]: k for k in NO_ARGS if LEAVES[k.rsplit(".", 1)[-1]] == 1
+}
+OPAQUE = "runtime_callback_opaque"
+UNKNOWN = "inconclusive"
+UNSUPPORTED = "unsupported_comparison"
+
+
+def callback(name):
+    return name.lower() in {"callback", "lua", "function"} or name.lower().startswith(
+        ("function:", "lua:", "callback:")
+    )
+
+
+def action(name, arg, *, encoded=True):
+    """A tuple is complete observable evidence. Never interpret command text."""
+    if not isinstance(name, str) or not name or callback(name):
         return None
+    if wrapper := re.fullmatch(r"HL\.Dispatcher\(([\w.]+)\)", name):
+        leaf = wrapper[1].removeprefix("hl.dsp.")
+        factory = leaf if leaf in NO_ARGS else NO_ARG_LEAVES.get(leaf)
+        return (factory, "") if factory else None
     name = name.removeprefix("hl.dsp.")
+    if name not in DISPATCHERS and name not in LEGACY:
+        return None
+    if arg is None and name in NO_ARGS:
+        arg = ""
+    if not isinstance(arg, str):
+        return None
     name = {"exec_cmd": "exec", "exec_raw": "execr"}.get(name, name)
     if name in {"exec", "execr"}:
-        # Preserve quotes, redirections and all whitespace inside the command.
-        return name, arg
-    if arg.startswith("["):
+        return (name, arg) if arg else None
+    if not encoded and name not in LEGACY and name not in NO_ARGS:
+        # Lua-only names have no documented native argument encoding.
+        return None
+    if encoded and arg.startswith("["):
         try:
             values = json.loads(arg)
         except (ValueError, RecursionError):
+            return None
+        if not isinstance(values, list):
             return None
         if not values:
             arg = ""
@@ -53,17 +88,73 @@ def action(name, arg):
                 name, arg = "workspace", str(opts["workspace"])
             elif name == "window.move" and opts.keys() == {"workspace"}:
                 name, arg = "movetoworkspace", str(opts["workspace"])
+            elif name == "focus" and opts.keys() == {"monitor"}:
+                name, arg = "focusmonitor", str(opts["monitor"])
             else:
                 arg = json.dumps(opts, sort_keys=True)
         else:
             return None
+    if name == "workspace.toggle_special":
+        name = "togglespecialworkspace"
     if name in {
         "workspace",
         "movetoworkspace",
         "movetoworkspacesilent",
-    } and re.fullmatch(r"\d{1,9}", arg):
+    } and re.fullmatch(r"[0-9]{1,9}", arg):
         arg = str(int(arg))
+    if not arg and name in REQUIRED:
+        return None
     return name, arg
+
+
+def live_action(row):
+    name, arg = row.get("dispatcher"), row.get("arg")
+    if not isinstance(name, str) or not name:
+        return UNKNOWN
+    if callback(name):
+        return OPAQUE
+    if result := action(name, arg, encoded=False):
+        return result
+    if name.startswith("HL.Dispatcher("):
+        return UNKNOWN
+    if name not in LEGACY and name not in DISPATCHERS:
+        return UNSUPPORTED
+    if arg is None or arg == "":
+        return UNKNOWN
+    return UNSUPPORTED
+
+
+def expected_action(b):
+    if b.dispatcher == "callback":
+        return OPAQUE if b.data.get("registered") else UNKNOWN
+    if b.dispatcher not in LEGACY and b.dispatcher not in DISPATCHERS:
+        return UNSUPPORTED
+    if b.reason:
+        return UNKNOWN
+    return action(b.dispatcher, b.arg, encoded="flags" in b.data) or UNSUPPORTED
+
+
+def compare_actions(expected, observed):
+    """Cancel exact copies first. Never assign unknown duplicates by row order."""
+    a, b = Counter(expected), Counter(observed)
+    n = min(len(expected), len(observed))
+    exact = sum(count for key, count in (a & b).items() if isinstance(key, tuple))
+    counts = Counter(verified_equivalent=exact)
+    residual = n - exact
+    if not residual:
+        return counts
+    if all(isinstance(k, tuple) for k in a.keys() | b.keys()):
+        counts["verified_different"] = residual
+    elif len(expected) != len(observed):
+        counts[UNKNOWN] = residual
+    else:
+        # Reason counts describe the unavailable evidence, not a claimed pairing.
+        for reason in (OPAQUE, UNSUPPORTED):
+            count = min(residual, max(a[reason], b[reason]))
+            counts[reason] = count
+            residual -= count
+        counts[UNKNOWN] = residual
+    return counts
 
 
 def bindings(cfg, rows):
@@ -96,13 +187,23 @@ def bindings(cfg, rows):
             if row.get("keycode")
             else str(row.get("key", "")).lower()
         )
+        # Hyprland 0.57.2 quotes this particular boolean in JSON.
+        universal = row.get("submap_universal")
+        if universal in ("true", "false"):
+            row = dict(row, submap_universal=universal == "true")
         live[
             row.get("submap", ""), row.get("modmask", 0), key, bool(row.get("release"))
         ].append(row)
     left = Counter({k: len(v) for k, v in static.items()})
     right = Counter({k: len(v) for k, v in live.items()})
     matched = (left & right).total()
-    equal = different = flags_checked = flags_different = 0
+    comparison = Counter(
+        dict.fromkeys(
+            ("verified_equivalent", "verified_different", UNKNOWN, OPAQUE, UNSUPPORTED),
+            0,
+        )
+    )
+    flags_checked = flags_different = 0
     reordered = []
     for ident in left.keys() & right.keys():
         expected = static[ident]
@@ -112,30 +213,35 @@ def bindings(cfg, rows):
             for k, v in FLAGS.items()
             if all(type(row.get(k)) is bool for row in observed)
         }
-        a = [None if b.reason else action(b.dispatcher, b.arg) for b in expected]
-        bacts = [
-            action(str(r.get("dispatcher", "")), r.get("arg"))
-            if isinstance(r.get("arg"), str)
-            else None
-            for r in observed
-        ]
-        exact = (Counter(filter(None, a)) & Counter(filter(None, bacts))).total()
-        equal += exact
-        if len(a) == len(bacts) and None not in a and None not in bacts:
-            different += len(a) - exact
-            if exact == len(a) and a != bacts:
-                reordered.append(ident)
+        a = [expected_action(b) for b in expected]
+        bacts = [live_action(r) for r in observed]
+        counts = compare_actions(a, bacts)
+        comparison.update(counts)
+        if len(a) == len(bacts) == counts["verified_equivalent"] and a != bacts:
+            reordered.append(ident)
         if common and len(a) == len(bacts):
+            # Only associate flags with actions when all actions are observable.
+            joint = counts["verified_equivalent"] == len(a)
             fa = Counter(
-                (act, tuple(v in item.variant[4:] for v in common.values()))
+                (
+                    act if joint else None,
+                    tuple(
+                        item.key.lower() == "catchall"
+                        if v == "catchall"
+                        else v in item.variant[4:]
+                        for v in common.values()
+                    ),
+                )
                 for act, item in zip(a, expected)
             )
             fb = Counter(
-                (act, tuple(r[k] for k in common)) for act, r in zip(bacts, observed)
+                (act if joint else None, tuple(r[k] for k in common))
+                for act, r in zip(bacts, observed)
             )
-            if Counter(a) == Counter(bacts):
-                flags_checked += len(a)
-                flags_different += len(a) - (fa & fb).total()
+            flags_checked += len(a)
+            flags_different += len(a) - (fa & fb).total()
+    equal = comparison["verified_equivalent"]
+    different = comparison["verified_different"]
     return {
         "live": len(rows),
         "static_effective": sum(left.values()) + skipped,
@@ -144,6 +250,7 @@ def bindings(cfg, rows):
         "live_only": list((right - left).elements()),
         "static_only": list((left - right).elements()),
         "identity": "submap, modifier mask, key, release",
+        "action_comparison": dict(comparison),
         "actions_matched": equal,
         "actions_different": different,
         "actions_unobservable": matched - equal - different,

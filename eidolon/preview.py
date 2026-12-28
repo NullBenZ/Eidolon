@@ -184,6 +184,13 @@ def changes(cfg, prior):
         unsupported.add("monitor extras including mirroring")
     if visual.rules(cfg) != visual.rules(prior):
         keys.add("window rules")
+    if not prior:
+        unsupported.update(
+            s.setting
+            for s in cfg.settings
+            if not s.overridden
+            and visual.capability(s) in {"unsupported", "runtime rule", "animation"}
+        )
     if prior:
 
         def other_rules(c):
@@ -337,6 +344,9 @@ def omitted_effects(configs, keys, label):
         )
         for c in configs:
             for key in keys & c.effective.keys() & visual.NESTED:
+                if not visual.simulated(key, c.effective[key]):
+                    skipped.add(key)
+                    continue
                 try:
                     visual.literal(key, c.effective[key])
                 except ValueError:

@@ -285,7 +285,11 @@ class Live:
             message = {}
         self.current = revision
         if self.backend == "Simulated":
-            skipped.update(changed - visual.SIMULATED)
+            skipped.update(
+                preview.omitted_effects(
+                    [w.base.cfg, analysis.cfg], changed, "SIMULATED"
+                )
+            )
         if "decoration.fullscreen_opacity" in changed:
             skipped.add("fullscreen opacity (tiled scene)")
         summary = ", ".join(

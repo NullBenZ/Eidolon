@@ -253,7 +253,7 @@ def test_fallback_description_and_rotation():
     ]
 
 
-def test_trial_rejects_backup_hardlink(tmp_path):
+def test_trial_rejects_backup_hardlink(tmp_path, file_trial):
     root = fixture(tmp_path, "general:gaps_in=4\n", "conf")
     w = Workspace(root)
     with w.temp:
@@ -614,3 +614,24 @@ def test_version_evidence_and_cross_version_option_guard(tmp_path):
     assert schema.availability(next(iter(historical)), cfg) == "only in older snapshot"
     assert schema.availability("plugin.extra", cfg) == "plugin"
     assert schema.availability("future.extra", cfg) == "unknown"
+
+
+def test_still_capabilities_match_renderer_inputs():
+    from eidolon import visual
+
+    cfg = parse_config(
+        "general:layout=master\nmaster:orientation=top\n"
+        "windowrule=match:title ^Files$, rounding 4\n"
+        "windowrule=match:title ^F.*$, rounding 3\n"
+        "group:groupbar:height=16\n"
+    )
+    assert visual.rules(cfg) == ["match:title Files, rounding 4"]
+    assert visual.capability(cfg.settings[1]) == "native"
+    assert visual.capability(cfg.settings[2]) == "native"
+    keys, skipped = preview.changes(cfg, None)
+    assert {"windowrule", "group.groupbar.height"} <= skipped
+    assert preview.omitted_effects([cfg], keys, "SIMULATED") == {
+        "master.orientation",
+        "window rules",
+    }
+    assert not preview.omitted_effects([cfg], keys, "COMPOSITOR RENDERED")

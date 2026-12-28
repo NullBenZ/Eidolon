@@ -719,6 +719,11 @@ class Eidolon(LiveShell):
             if self.draft is not draft or self.analysis is not analysis:
                 return
             view, notes = result
+            # Historical evidence only. Never reuse a render as an availability check.
+            if any(line.startswith("COMPOSITOR RENDERED") for line in notes):
+                self.env[1] = "native host · rendered this session"
+            elif any(line.startswith("Nested unavailable") for line in notes):
+                self.env[1] = "last preview · simulation fallback"
             image = view.with_suffix(".png")
             pair = (
                 [

@@ -14,9 +14,8 @@ NEW = b"general:gaps_in=5\n"
 
 
 @pytest.fixture
-def target(tmp_path, monkeypatch):
+def target(tmp_path, monkeypatch, file_trial):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.delenv("HYPRLAND_INSTANCE_SIGNATURE", raising=False)
     p = tmp_path / "hyprland.conf"
     p.write_bytes(OLD)
     p.chmod(0o640)
@@ -108,6 +107,32 @@ def test_missing_worker(target, monkeypatch):
     with pytest.raises((RuntimeError, OSError)):
         trial.start(d.base, d.analysis)
     assert target.read_bytes() == OLD
+
+
+def test_inherited_desktop_isolated(request, monkeypatch):
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "desktop")
+    monkeypatch.setattr(trial.machine, "query", lambda *_: pytest.fail("desktop IPC"))
+    target = request.getfixturevalue("target")
+    tx = begin(target)
+    try:
+        assert tx["compositor"] is None
+    finally:
+        trial.finish(tx["id"])
+    assert target.read_bytes() == OLD
+
+
+def test_wrong_watched_root_rejected(target, monkeypatch):
+    draft = Draft(analyze(target), target, NEW)
+    other = target.with_name("active.conf")
+    other.write_bytes(OLD)
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "desktop")
+    monkeypatch.setattr(trial.machine, "pid", os.getpid)
+    monkeypatch.setattr(trial.machine, "watched", lambda paths: other)
+    monkeypatch.setattr(trial, "verify", lambda *_: pytest.fail("unexpected peer access"))
+    with pytest.raises(ValueError, match="watched root"):
+        trial.start(draft.base, draft.analysis)
+    assert target.read_bytes() == other.read_bytes() == OLD
+    assert not storage.journal().exists()
 
 
 def test_untrusted_compositor(target, monkeypatch):

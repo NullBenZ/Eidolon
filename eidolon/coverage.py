@@ -326,6 +326,13 @@ def report(args):
             say(
                 f"Bindings · {b['matched']} identities matched · {b['actions_matched']} actions matched · {b['actions_different']} different · {b['actions_unobservable']} inconclusive"
             )
+            if b["actions_unobservable"]:
+                parts = b["action_comparison"]
+                say(
+                    f"Inconclusive · {parts['runtime_callback_opaque']} opaque callbacks · "
+                    f"{parts['unsupported_comparison']} unsupported · "
+                    f"{parts['inconclusive']} insufficient evidence"
+                )
             for group in ("static_only", "live_only"):
                 for submap, mask, key, release in b[group]:
                     say(

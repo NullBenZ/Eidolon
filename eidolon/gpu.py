@@ -90,9 +90,9 @@ def inspect(path, active):
     return node
 
 
-def discover(override=""):
+def discover(override="", *, prefer_active=True):
     paths = [validate(override)] if override else DEV.glob("renderD*")
-    active = active_devices()
+    active = active_devices() if prefer_active else set()
     nodes = []
     for path in paths:
         try:

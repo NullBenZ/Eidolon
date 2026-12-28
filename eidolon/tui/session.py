@@ -35,7 +35,7 @@ def clean(value, key_env="EIDOLON_API_KEY"):
     return redact(text)
 
 
-def discover(root, editor):
+def discover(root, editor, gpu_path=""):
     try:
         path = Path(root).expanduser().absolute() if root else capabilities.root()
     except ValueError:
@@ -45,7 +45,11 @@ def discover(root, editor):
     )
     version = info.get("version") if isinstance(info, dict) else None
     state = version or ("installed" if shutil.which("Hyprland") else "missing")
-    backend = "simulation" if nested.missing() else "native host · untested"
+    backend = (
+        "native unavailable · simulation"
+        if nested.missing() or capabilities.render_node_problem(gpu_path)
+        else "native host · untested here"
+    )
     return path, state, backend, Path(editor_command(editor)[0]).name
 
 

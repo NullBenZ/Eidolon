@@ -156,7 +156,9 @@ class Shell(App):
         self.start(
             "Discovering environment",
             lambda: session.discover(
-                self.path, self.editor or self.settings.editor.command
+                self.path,
+                self.editor or self.settings.editor.command,
+                self.settings.preview.gpu,
             ),
             self.discovered,
         )
